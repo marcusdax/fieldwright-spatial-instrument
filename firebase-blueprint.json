@@ -285,12 +285,129 @@
         "bearingDeg",
         "createdAt"
       ]
+    },
+    "UserSettingsProfile": {
+      "title": "UserSettingsProfile",
+      "description": "Inspector and company identity settings persisted privately per authenticated inspector.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["profile"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inspectorName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "inspectorTitle": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "licenseId": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "inspectorPhone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "replyToEmail": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "companyName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "companyAddress": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "companyPhone": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "companyEmail": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "companyWebsite": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "reportDisclaimer": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "inspectorName",
+        "inspectorTitle",
+        "licenseId",
+        "inspectorPhone",
+        "replyToEmail",
+        "companyName",
+        "companyAddress",
+        "companyPhone",
+        "companyEmail",
+        "companyWebsite",
+        "reportDisclaimer",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AtlasFormTemplate": {
+      "title": "AtlasFormTemplate",
+      "description": "Form template authored in Auctum.atlas and transferred to paired Fieldwright mobile devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "source": { "type": "string", "enum": ["auctum.atlas", "fieldwright"] },
+        "version": { "type": "integer" },
+        "transferredToField": { "type": "boolean" },
+        "pairedDeviceTag": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "includeSurveyImages": { "type": "boolean" },
+        "fieldsJson": { "type": "string", "minLength": 2, "maxLength": 20000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "code",
+        "title",
+        "category",
+        "description",
+        "source",
+        "version",
+        "transferredToField",
+        "pairedDeviceTag",
+        "includeSurveyImages",
+        "fieldsJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FormSubmission": {
+      "title": "FormSubmission",
+      "description": "Auto-populated survey form submission metadata linked to a parcel and photo count.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "templateId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "templateTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "submittedAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "inspectorName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "companyName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "valuesJson": { "type": "string", "minLength": 2, "maxLength": 20000 },
+        "photoCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["draft", "submitted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "templateId",
+        "templateTitle",
+        "jobId",
+        "jobCode",
+        "submittedAt",
+        "inspectorName",
+        "companyName",
+        "valuesJson",
+        "photoCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private inspector account profile, readable and writable solely by the matching authenticated UID."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettingsProfile" },
+      "description": "Inspector and company masthead configuration for PDF reports, emails, and forms."
     },
     "/users/{userId}/parcels/{parcelId}": {
       "schema": { "$ref": "#/entities/FieldParcel" },
@@ -303,6 +420,14 @@
     "/users/{userId}/packets/{packetId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/PhotoManifest" },
       "description": "Immutable SHA-256 photo provenance metadata records attached to a sealed packet."
+    },
+    "/users/{userId}/formTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/AtlasFormTemplate" },
+      "description": "Custom form templates built on Auctum.atlas and paired to Fieldwright field handsets."
+    },
+    "/users/{userId}/formSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/FormSubmission" },
+      "description": "Completed or draft auto-populated field survey forms."
     }
   }
 }

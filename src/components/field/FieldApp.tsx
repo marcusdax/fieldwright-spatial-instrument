@@ -2,20 +2,25 @@ import { useEffect, useState } from "react";
 import {
   Archive,
   BookOpen,
+  ClipboardList,
   Download,
   FolderArchive,
   Images,
   Landmark,
+  Mail,
   Map,
   Mic,
   Plus,
   Radio,
   ScanLine,
+  Settings,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
   UploadCloud,
+  Vibrate,
 } from "lucide-react";
 import {
   buildBulkVaultArchive,
@@ -29,6 +34,13 @@ import {
   verifyChain,
 } from "@/field/chain";
 import { auth, syncPacketToFirestore, syncParcelToFirestore } from "@/field/firebase";
+import { triggerHaptic } from "@/field/haptics";
+import {
+  acquireScreenWakeLock,
+  calculateRoofDeckWbgt,
+  readBatteryGuard,
+  type BatteryGuardState,
+} from "@/field/wbgtSafety";
 import {
   allJobs,
   calibrationProfile,
@@ -50,15 +62,17 @@ import {
   type ViewId,
 } from "@/field/model";
 import { useField } from "@/field/store";
-import { AuthSyncCard } from "@/components/field/AuthBar";
+import { AtlasFormStudio } from "@/components/field/AtlasFormStudio";
 import { AtlasPdfReportPanel } from "@/components/field/AtlasPdfReport";
-import { FieldAIPanel } from "@/components/field/FieldAIPanel";
+import { AuthSyncCard } from "@/components/field/AuthBar";
+import { FieldAIPanel, type DeskTab } from "@/components/field/FieldAIPanel";
 import {
   CaptureThermalCurve,
   DispatchLedgerChart,
   GateCalibrationRadar,
   TakeoffBreakdownChart,
 } from "@/components/field/FieldCharts";
+import { FieldFormsDrawer } from "@/components/field/FieldFormsDrawer";
 import { FieldManualSection } from "@/components/field/FieldManualSection";
 import { GoogleFieldMap } from "@/components/field/GoogleFieldMap";
 import { PhoneCameraRig } from "@/components/field/PhoneCameraRig";
@@ -66,6 +80,7 @@ import { PhotoDrawer } from "@/components/field/PhotoDrawer";
 import { PlatMap } from "@/components/field/PlatMap";
 import { PWAInstallButton } from "@/components/field/PWAInstallButton";
 import { RoofStage } from "@/components/field/RoofStage";
+import { SettingsAccountDrawer } from "@/components/field/SettingsAccountDrawer";
 
 const NAV: { id: ViewId; label: string; icon: typeof Map }[] = [
   { id: "ground", label: "Ground", icon: Map },
@@ -78,7 +93,10 @@ const NAV: { id: ViewId; label: string; icon: typeof Map }[] = [
 export function FieldApp() {
   const field = useField();
   const [aiOpen, setAiOpen] = useState(false);
-  const [aiTab, setAiTab] = useState<"triage" | "maps" | "voice" | "chat">("triage");
+  const [aiTab, setAiTab] = useState<DeskTab>("edge");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"profile" | "integrations" | "email">("profile");
+  const [formsOpen, setFormsOpen] = useState(false);
 
   useEffect(() => {
     field.hydrate();
@@ -95,6 +113,17 @@ export function FieldApp() {
       window.removeEventListener("offline", onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!field.hydrated || !field.online) return;
+    const state = useField.getState();
+    if (state.integrationSettings.autoSyncOnOnline && state.outbox.some((o) => o.status === "queued")) {
+      state.flushOutbox();
+    }
+    if (state.integrationSettings.autoDispatchEmails && state.emailOutbox.some((e) => e.status === "queued")) {
+      void state.flushEmailOutbox();
+    }
+  }, [field.hydrated, field.online]);
 
   const jobs = allJobs(field.customJobs);
   const job = jobById(field.activeJobId, field.customJobs);
@@ -116,10 +145,16 @@ export function FieldApp() {
   const packet = field.packets.find((item) => item.jobId === job.id);
   const earned = field.packets.reduce((sum, item) => sum + (jobById(item.jobId, field.customJobs).pay || 0), 0);
   const queuedCount = field.outbox.filter((o) => o.status === "queued").length;
+  const queuedEmailCount = field.emailOutbox.filter((e) => e.status === "queued" || e.status === "error").length;
 
-  const openAiDesk = (tab: "triage" | "maps" | "voice" | "chat") => {
+  const openAiDesk = (tab: DeskTab) => {
     setAiTab(tab);
     setAiOpen(true);
+  };
+
+  const openSettings = (tab: "profile" | "integrations" | "email" = "profile") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
   };
 
   return (
@@ -152,6 +187,17 @@ export function FieldApp() {
                 )}
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => openSettings(queuedEmailCount > 0 ? "email" : "profile")}
+              className="inline-flex min-h-10 w-full items-center justify-between gap-2 border border-line-strong bg-paper px-3 text-xs text-ink"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Settings className="size-3.5" aria-hidden />
+                <span>Account &amp; Email Queue</span>
+              </span>
+              {queuedEmailCount > 0 && <span className="stat text-review">{queuedEmailCount}</span>}
+            </button>
             <a
               href="/api/download/apk"
               download="fieldwright-spatial-instrument-v1.0.0.apk"
@@ -175,11 +221,21 @@ export function FieldApp() {
             <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
               <button
                 type="button"
-                onClick={() => openAiDesk("triage")}
+                onClick={() => openAiDesk(field.online ? "triage" : "edge")}
                 className="inline-flex min-h-11 items-center gap-1.5 border border-ink bg-elevated px-2.5 text-xs font-medium text-ink whitespace-nowrap shrink-0"
               >
                 <Radio className="size-3.5 text-teal" strokeWidth={1.7} aria-hidden />
-                <span>Field AI</span>
+                <span>{field.online ? "Field AI" : "Edge AI"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openSettings(queuedEmailCount > 0 ? "email" : "profile")}
+                aria-label="Open login, company settings, and offline email queue"
+                className="inline-flex min-h-11 items-center gap-1.5 border border-line-strong bg-paper px-2.5 text-xs text-ink whitespace-nowrap shrink-0"
+              >
+                {queuedEmailCount > 0 ? <Mail className="size-3.5 text-review" aria-hidden /> : <Settings className="size-3.5" aria-hidden />}
+                <span className="hidden sm:inline">Settings</span>
+                {queuedEmailCount > 0 && <span className="stat text-review">({queuedEmailCount})</span>}
               </button>
               <PWAInstallButton />
               <button
@@ -226,6 +282,7 @@ export function FieldApp() {
                 onFlushOutbox={field.flushOutbox}
                 onLockGnss={() => lockSite(field.setFix)}
                 onOpenGrounding={() => openAiDesk("maps")}
+                onOpenEdgeAi={() => openAiDesk("edge")}
               />
             )}
             {field.view === "survey" && (
@@ -235,10 +292,19 @@ export function FieldApp() {
                 sealing={field.sealing}
                 sealError={field.sealError}
                 onOpenAiDesk={openAiDesk}
+                onOpenForms={() => setFormsOpen(true)}
               />
             )}
-            {field.view === "vault" && <Vault />}
-            {field.view === "atlas" && <AtlasDesk onOpenTriage={() => openAiDesk("triage")} />}
+            {field.view === "vault" && <Vault onOpenSettings={openSettings} />}
+            {field.view === "atlas" && (
+              <AtlasDesk
+                onOpenTriage={() => openAiDesk("triage")}
+                onJumpToSurveyForms={() => {
+                  field.setView("survey");
+                  setFormsOpen(true);
+                }}
+              />
+            )}
             {field.view === "brief" && <Brief />}
           </main>
         </div>
@@ -252,6 +318,24 @@ export function FieldApp() {
         fix={fix}
         online={field.online}
         initialTab={aiTab}
+      />
+
+      <SettingsAccountDrawer
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <FieldFormsDrawer
+        open={formsOpen}
+        onClose={() => setFormsOpen(false)}
+        job={job}
+        walk={walk}
+        packet={packet}
+        onOpenSettingsEmail={() => {
+          setFormsOpen(false);
+          openSettings("email");
+        }}
       />
 
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper lg:hidden" aria-label="Mobile sections">
@@ -334,6 +418,7 @@ function Ground({
   onFlushOutbox,
   onLockGnss,
   onOpenGrounding,
+  onOpenEdgeAi,
 }: {
   jobs: Job[];
   online: boolean;
@@ -347,6 +432,7 @@ function Ground({
   onFlushOutbox: () => void;
   onLockGnss: () => void;
   onOpenGrounding: () => void;
+  onOpenEdgeAi: () => void;
 }) {
   const [mapSource, setMapSource] = useState<"google" | "offline">(online ? "google" : "offline");
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -509,8 +595,15 @@ function Ground({
         <section className="border border-line p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="eyebrow">Fieldwatch · active parcel advisories</p>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="stat text-xs text-sage">{activeJob.code}</span>
+              <button
+                type="button"
+                onClick={onOpenEdgeAi}
+                className="min-h-8 border border-ink bg-elevated px-2.5 text-[11px] font-medium text-ink"
+              >
+                Offline Edge AI
+              </button>
               <button
                 type="button"
                 onClick={onOpenGrounding}
@@ -633,14 +726,17 @@ function Survey({
   sealing,
   sealError,
   onOpenAiDesk,
+  onOpenForms,
 }: {
   consented: boolean;
   sealed: boolean;
   sealing: boolean;
   sealError: string;
-  onOpenAiDesk: (tab: "triage" | "maps" | "voice" | "chat") => void;
+  onOpenAiDesk: (tab: DeskTab) => void;
+  onOpenForms: () => void;
 }) {
   const field = useField();
+  const pairedFormsCount = field.formTemplates.filter((t) => t.transferredToField).length;
   const job = jobById(field.activeJobId, field.customJobs);
   const walk = field.walks[job.id] ?? {
     frames: 0,
@@ -667,7 +763,40 @@ function Survey({
   const [walking, setWalking] = useState(false);
   const [eave, setEave] = useState("");
   const [photoDrawerOpen, setPhotoDrawerOpen] = useState(false);
+  const [wakeActive, setWakeActive] = useState(false);
+  const [battery, setBattery] = useState<BatteryGuardState | null>(null);
+  const [ambientTempF, setAmbientTempF] = useState(84);
+  const [humidityPct, setHumidityPct] = useState(52);
   const attitude = useAttitude();
+
+  useEffect(() => {
+    void readBatteryGuard().then(setBattery);
+  }, [job.id]);
+
+  useEffect(() => {
+    if (!wakeActive) return;
+    let releaseFn: (() => Promise<void>) | null = null;
+    let cancelled = false;
+    void acquireScreenWakeLock().then((res) => {
+      if (cancelled) {
+        void res.release();
+        return;
+      }
+      if (!res.active) setWakeActive(false);
+      releaseFn = res.release;
+    });
+    return () => {
+      cancelled = true;
+      if (releaseFn) void releaseFn();
+    };
+  }, [wakeActive]);
+
+  const wbgt = calculateRoofDeckWbgt({
+    ambientF: ambientTempF,
+    humidityPct,
+    roofClass: job.roofClass,
+    pitchRise: walk.pitchMeasuredDeg != null ? Math.tan((walk.pitchMeasuredDeg * Math.PI) / 180) * 12 : job.pitchRise,
+  });
 
   useEffect(() => {
     setWalking(false);
@@ -749,6 +878,21 @@ function Survey({
             >
               <Images className="size-3.5" aria-hidden />
               <span>Photos ({photos.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenForms}
+              className="inline-flex min-h-11 items-center gap-1.5 border border-teal bg-elevated px-3 text-xs font-medium text-teal whitespace-nowrap"
+            >
+              <ClipboardList className="size-3.5" aria-hidden />
+              <span>Forms ({pairedFormsCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAiDesk("edge")}
+              className="inline-flex min-h-11 items-center border border-ink bg-paper px-3 text-xs font-medium text-ink whitespace-nowrap"
+            >
+              Edge AI
             </button>
             <button
               type="button"
@@ -1033,6 +1177,78 @@ function Survey({
           {live.thermal > 0.6 && (
             <p className="mt-2 text-sm text-review">Widen the stride. The capture thread drops frames before the queue overheats the handset.</p>
           )}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setWakeActive((v) => !v)}
+              className={`min-h-9 border px-2.5 text-xs font-medium ${
+                wakeActive ? "border-teal bg-teal text-paper" : "border-line-strong bg-elevated text-ink"
+              }`}
+            >
+              {wakeActive ? "Screen WakeLock: ON" : "Keep Screen Awake"}
+            </button>
+            {battery?.supported && battery.levelPct != null && (
+              <span className={`stat ${battery.throttleSuggested ? "text-oxblood" : "text-sage"}`}>
+                Battery {battery.levelPct}%{battery.charging ? " ⚡" : ""}
+              </span>
+            )}
+          </div>
+          {battery?.throttleSuggested && field.stride !== 4 && (
+            <button
+              type="button"
+              onClick={() => field.setStride(4)}
+              className="mt-2 min-h-9 w-full border border-oxblood bg-paper-warm px-2.5 text-xs text-oxblood"
+            >
+              Low Battery ({battery.levelPct}%) — Apply 1/4 Power-Save Stride
+            </button>
+          )}
+        </section>
+
+        <section className="border border-line bg-paper-warm p-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="eyebrow">PubMed / NIOSH Roof Deck WBGT</p>
+            <span
+              className={`stamp ${
+                wbgt.tier === "extreme"
+                  ? "text-oxblood"
+                  : wbgt.tier === "high"
+                    ? "text-review"
+                    : wbgt.tier === "caution"
+                      ? "text-teal"
+                      : "text-verified"
+              }`}
+            >
+              {wbgt.tier.toUpperCase()} · {wbgt.wbgtEstF}°F
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+            <label className="block text-sage">
+              Ambient °F
+              <input
+                type="number"
+                min={30}
+                max={120}
+                value={ambientTempF}
+                onChange={(e) => setAmbientTempF(Number(e.target.value) || 80)}
+                className="mt-1 min-h-9 w-full border border-line-strong bg-paper px-2 text-xs text-ink"
+              />
+            </label>
+            <label className="block text-sage">
+              Rel. Humidity %
+              <input
+                type="number"
+                min={10}
+                max={100}
+                value={humidityPct}
+                onChange={(e) => setHumidityPct(Number(e.target.value) || 50)}
+                className="mt-1 min-h-9 w-full border border-line-strong bg-paper px-2 text-xs text-ink"
+              />
+            </label>
+          </div>
+          <p className="stat mt-2 text-xs text-ink">
+            Deck ~{wbgt.deckTempF}°F · {wbgt.workRestCycle} · {wbgt.hydrationRate}
+          </p>
+          <p className="mt-1 text-[11px] text-sage">{wbgt.advisory}</p>
         </section>
 
         <section className="border border-line px-3">
@@ -1207,7 +1423,11 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Vault() {
+function Vault({
+  onOpenSettings,
+}: {
+  onOpenSettings: (tab?: "profile" | "integrations" | "email") => void;
+}) {
   const field = useField();
   const [openId, setOpenId] = useState<string | null>(field.packets[0]?.id ?? null);
   const [note, setNote] = useState("");
@@ -1215,8 +1435,65 @@ function Vault() {
   const [exportingBulk, setExportingBulk] = useState(false);
   const [bulkNote, setBulkNote] = useState("");
 
+  // Smooth verification animations + haptic simulation state
+  const [verifyPacketId, setVerifyPacketId] = useState<string | null>(null);
+  const [verifyStatus, setVerifyStatus] = useState<"idle" | "scanning" | "verified" | "tampered">("idle");
+  const [verifyingSeq, setVerifyingSeq] = useState<number | null>(null);
+  const [failedSeq, setFailedSeq] = useState<number | null>(null);
+  const [hapticBadge, setHapticBadge] = useState<string>("");
+
   const queuedItems = field.outbox.filter((o) => o.status === "queued");
   const jobs = allJobs(field.customJobs);
+  const soundEnabled = field.integrationSettings.hapticSoundEnabled;
+
+  const runAnimatedVerify = async (packetId: string, packetCode: string, records: typeof field.packets[number]["records"]) => {
+    setVerifyPacketId(packetId);
+    setVerifyStatus("scanning");
+    setFailedSeq(null);
+    setTamperNote("");
+    setNote("");
+    setHapticBadge(triggerHaptic("tap", soundEnabled));
+
+    for (const rec of records) {
+      setVerifyingSeq(rec.seq);
+      setHapticBadge(triggerHaptic("step", soundEnabled));
+      await new Promise((r) => window.setTimeout(r, 95));
+    }
+
+    const result = await verifyChain(records);
+    setVerifyingSeq(null);
+    if (result.ok) {
+      setVerifyStatus("verified");
+      setHapticBadge(triggerHaptic("success", soundEnabled));
+      setNote(`${packetCode}: ${result.reason}`);
+    } else {
+      setVerifyStatus("tampered");
+      setFailedSeq(result.failedSeq ?? null);
+      setHapticBadge(triggerHaptic("tamper", soundEnabled));
+      setTamperNote(`${packetCode}: ${result.reason}`);
+    }
+  };
+
+  const runAnimatedTamperDrill = async (packetId: string, packetCode: string, records: typeof field.packets[number]["records"]) => {
+    setVerifyPacketId(packetId);
+    setVerifyStatus("scanning");
+    setFailedSeq(null);
+    setNote("");
+    setTamperNote("");
+
+    for (const rec of records.slice(0, 3)) {
+      setVerifyingSeq(rec.seq);
+      setHapticBadge(triggerHaptic("step", soundEnabled));
+      await new Promise((r) => window.setTimeout(r, 85));
+    }
+
+    const result = await simulateTamperCheck(records);
+    setVerifyingSeq(null);
+    setVerifyStatus("tampered");
+    setFailedSeq(result.failedSeq ?? records[Math.min(1, records.length - 1)]?.seq ?? null);
+    setHapticBadge(triggerHaptic("tamper", soundEnabled));
+    setTamperNote(`Tamper drill (${packetCode}): ${result.reason}`);
+  };
 
   const handleBulkExport = async () => {
     if (field.packets.length === 0 || exportingBulk) return;
@@ -1232,6 +1509,7 @@ function Vault() {
         wasteOverride: field.wasteOverride,
       });
       downloadBlobFile(archive.filename, archive.blob);
+      setHapticBadge(triggerHaptic("success", soundEnabled));
       setBulkNote(`Bundled ${field.packets.length} packet(s) and ${archive.fileCount} offline files into ${archive.filename}.`);
     } catch (err) {
       setBulkNote(err instanceof Error ? err.message : "Failed to bundle vault archive.");
@@ -1263,6 +1541,12 @@ function Vault() {
         <p className="mt-2 max-w-xl text-sm text-sage">
           SHA-256 chain, RFC-style Merkle over the record hashes. Bundle every sealed Evidence JSON, STAC GeoJSON feature collection, Takeoff CSV, and geotagged photo manifest into one offline ZIP archive.
         </p>
+        {hapticBadge && (
+          <div className="mt-2 inline-flex items-center gap-1.5 border border-line-strong bg-elevated px-2.5 py-1 text-[11px] text-ink">
+            <Vibrate className="size-3.5 text-teal" aria-hidden />
+            <span className="stat">Haptic simulation: {hapticBadge}</span>
+          </div>
+        )}
         {bulkNote && <p className="stat mt-2 text-xs text-verified">{bulkNote}</p>}
         {field.packets.length === 0 ? (
           <p className="mt-6 border border-line px-3 py-6 text-sm">Nothing sealed. A survey has to clear every gate first.</p>
@@ -1282,9 +1566,16 @@ function Vault() {
               };
               const fix = field.fixes[job.id] ?? { mode: "none" as const };
               const photoCount = (walk.photos ?? []).length;
+              const isPacketTarget = verifyPacketId === packet.id;
+              const isPacketVerified = isPacketTarget && verifyStatus === "verified";
+              const isPacketTampered = isPacketTarget && verifyStatus === "tampered";
+              const isPacketScanning = isPacketTarget && verifyStatus === "scanning";
 
               return (
-                <li key={packet.id} className="border-b border-line last:border-b-0">
+                <li
+                  key={packet.id}
+                  className={`border-b border-line last:border-b-0 ${isPacketTampered ? "vault-tamper-shake" : ""}`}
+                >
                   <button
                     type="button"
                     className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left"
@@ -1304,49 +1595,100 @@ function Vault() {
                       <p className="text-sm">
                         {packet.squares.toFixed(2)} squares · {packet.pitch} · {packet.material}
                       </p>
-                      <ol className="mt-3">
-                        {packet.records.map((record) => (
-                          <li key={record.seq} className="border-t border-line py-2">
-                            <p className="stat text-xs">
-                              {record.seq} {record.kind}
-                              {record.kind === "PHOTO" && record.body.filename
-                                ? ` · ${String(record.body.filename)} (${Number(record.body.lat ?? 0).toFixed(4)}, ${Number(record.body.lon ?? 0).toFixed(4)})`
-                                : ""}
-                              {record.kind === "VOICE_FINDING" && record.body.label
-                                ? ` · [${String(record.body.planeId ?? "roof")}] ${String(record.body.label)} (${String(record.body.severity ?? "minor").toUpperCase()})`
-                                : ""}
+
+                      {isPacketVerified && (
+                        <div className="vault-verify-success mt-3 flex items-center gap-3 border border-verified bg-elevated px-3 py-2.5">
+                          <svg viewBox="0 0 28 28" className="size-7 shrink-0 text-verified" aria-hidden>
+                            <circle cx="14" cy="14" r="12" fill="none" stroke="currentColor" strokeWidth="1.8" />
+                            <path
+                              d="M8.5 14.5 L12.2 18.2 L19.8 10.2"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="vault-check-stroke"
+                            />
+                          </svg>
+                          <div>
+                            <p className="stat text-xs font-semibold text-verified">
+                              CRYPTOGRAPHIC CHAIN &amp; MERKLE ROOT VERIFIED
                             </p>
-                            {record.kind === "PHOTO" && Boolean(record.body.caption) && (
-                              <p className="text-xs text-ink">{String(record.body.caption)}</p>
-                            )}
-                            {record.kind === "VOICE_FINDING" && Boolean(record.body.detail) && (
-                              <p className="text-xs text-ink">{String(record.body.detail)}</p>
-                            )}
-                            <p className="stat break-all text-xs text-sage">{record.hash}</p>
-                          </li>
-                        ))}
+                            <p className="text-[11px] text-sage">
+                              {packet.records.length} sequential SHA-256 digests matched · Root {packet.merkle.slice(0, 20)}...
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {isPacketScanning && (
+                        <div className="mt-3 flex items-center gap-2 border border-teal bg-elevated px-3 py-2 text-xs text-teal">
+                          <ShieldCheck className="size-4 animate-pulse shrink-0" aria-hidden />
+                          <span className="stat">
+                            Verifying SHA-256 chain record #{verifyingSeq ?? 0} of {packet.records.length}...
+                          </span>
+                        </div>
+                      )}
+
+                      <ol className="mt-3">
+                        {packet.records.map((record) => {
+                          const stepActive = isPacketScanning && verifyingSeq === record.seq;
+                          const stepPassed =
+                            (isPacketScanning && verifyingSeq != null && record.seq < verifyingSeq) ||
+                            isPacketVerified;
+                          const stepFailed = isPacketTampered && failedSeq === record.seq;
+
+                          return (
+                            <li
+                              key={record.seq}
+                              className={`border-t border-line py-2 px-1.5 transition-colors duration-200 ${
+                                stepActive
+                                  ? "vault-step-active border-l-2 border-l-teal bg-elevated"
+                                  : stepFailed
+                                    ? "border-l-2 border-l-oxblood bg-oxblood/10"
+                                    : stepPassed
+                                      ? "border-l-2 border-l-verified/70"
+                                      : ""
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="stat text-xs">
+                                  {record.seq} {record.kind}
+                                  {record.kind === "PHOTO" && record.body.filename
+                                    ? ` · ${String(record.body.filename)} (${Number(record.body.lat ?? 0).toFixed(4)}, ${Number(record.body.lon ?? 0).toFixed(4)})`
+                                    : ""}
+                                  {record.kind === "VOICE_FINDING" && record.body.label
+                                    ? ` · [${String(record.body.planeId ?? "roof")}] ${String(record.body.label)} (${String(record.body.severity ?? "minor").toUpperCase()})`
+                                    : ""}
+                                </p>
+                                {stepPassed && <span className="stat text-[10px] text-verified">✓ MATCH</span>}
+                                {stepFailed && <span className="stat text-[10px] text-oxblood">✕ MISMATCH</span>}
+                              </div>
+                              {record.kind === "PHOTO" && Boolean(record.body.caption) && (
+                                <p className="text-xs text-ink">{String(record.body.caption)}</p>
+                              )}
+                              {record.kind === "VOICE_FINDING" && Boolean(record.body.detail) && (
+                                <p className="text-xs text-ink">{String(record.body.detail)}</p>
+                              )}
+                              <p className="stat break-all text-xs text-sage">{record.hash}</p>
+                            </li>
+                          );
+                        })}
                       </ol>
                       <div className="mt-3 grid gap-2 sm:grid-cols-2">
                         <button
                           type="button"
-                          className="min-h-11 border border-ink px-3 text-sm font-medium"
-                          onClick={() => {
-                            void verifyChain(packet.records).then((result) => {
-                              setTamperNote("");
-                              setNote(`${packet.code}: ${result.reason}`);
-                            });
-                          }}
+                          disabled={isPacketScanning}
+                          className="min-h-11 border border-ink bg-paper px-3 text-sm font-medium transition-transform active:scale-[0.99] disabled:opacity-50"
+                          onClick={() => void runAnimatedVerify(packet.id, packet.code, packet.records)}
                         >
-                          Verify chain
+                          {isPacketScanning ? "Verifying chain..." : "Verify chain"}
                         </button>
                         <button
                           type="button"
-                          className="min-h-11 border border-oxblood px-3 text-sm text-oxblood"
-                          onClick={() => {
-                            void simulateTamperCheck(packet.records).then((result) => {
-                              setTamperNote(`Tamper drill (${packet.code}): ${result.reason}`);
-                            });
-                          }}
+                          disabled={isPacketScanning}
+                          className="min-h-11 border border-oxblood px-3 text-sm text-oxblood transition-transform active:scale-[0.99] disabled:opacity-50"
+                          onClick={() => void runAnimatedTamperDrill(packet.id, packet.code, packet.records)}
                         >
                           Simulate tamper drill
                         </button>
@@ -1392,7 +1734,7 @@ function Vault() {
       </section>
 
       <aside className="flex flex-col gap-4">
-        <AuthSyncCard />
+        <AuthSyncCard onOpenSettings={onOpenSettings} />
 
         <section className="border border-line p-3">
           <div className="flex items-baseline justify-between gap-2">
@@ -1437,8 +1779,15 @@ function Vault() {
   );
 }
 
-function AtlasDesk({ onOpenTriage }: { onOpenTriage: () => void }) {
+function AtlasDesk({
+  onOpenTriage,
+  onJumpToSurveyForms,
+}: {
+  onOpenTriage: () => void;
+  onJumpToSurveyForms: () => void;
+}) {
   const field = useField();
+  const [atlasView, setAtlasView] = useState<"takeoff" | "templates">("takeoff");
   const job = jobById(field.activeJobId, field.customJobs);
   const walk = field.walks[job.id] ?? {
     frames: 0,
@@ -1472,152 +1821,184 @@ function AtlasDesk({ onOpenTriage }: { onOpenTriage: () => void }) {
 
   return (
     <div className="space-y-4">
-      <div className="no-print grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)]">
-        <section>
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <p className="eyebrow">Atlas desk</p>
-              <h2 className="wordmark mt-1 text-3xl">Takeoff</h2>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenTriage}
-              className="min-h-11 border border-ink bg-elevated px-3 text-xs font-medium text-ink"
-            >
-              Evaluate Triage Rubric
-            </button>
-          </div>
-          <p className="mt-2 max-w-xl text-sm text-sage">
-            Same hairline dossier the Atlas estimate desk expects. Adjust waste or unit cost on site, export CSV, generate client PDF reports, or queue the draft offline.
-          </p>
-          <div className="mt-4 border border-line">
-            <div className="border-b border-line bg-paper-warm px-3 py-3">
-              <p className="stat text-xs">{job.code}</p>
-              <p className="wordmark text-2xl">{job.address}</p>
-              <p className="text-sm text-sage">{job.place}</p>
-            </div>
-            <table className="w-full text-left text-sm">
-              <tbody>
-                {rows.map(([label, value]) => (
-                  <tr key={label} className="border-b border-line last:border-b-0">
-                    <th className="w-32 px-3 py-2 text-xs font-medium text-sage">{label}</th>
-                    <td className="stat px-3 py-2">{value}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="border-t border-oxblood bg-paper px-3 py-3">
-              {packet ? (
-                <div className="space-y-2">
-                  <p className="stat break-all text-xs">Seal {packet.merkle.slice(0, 24)}</p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      disabled={packet.atlasFiled}
-                      onClick={() => {
-                        field.fileAtlas(packet.id);
-                        const updated = useField.getState().packets.find((p) => p.id === packet.id);
-                        const curFix = field.fixes[job.id] ?? { mode: "none" as const };
-                        if (updated && field.online && auth.currentUser?.emailVerified) {
-                          void syncPacketToFirestore(auth.currentUser, updated, walk.photos ?? [], job, curFix).catch(() => {});
-                        }
-                      }}
-                      className="min-h-11 bg-ink px-3 text-sm text-paper disabled:opacity-50"
-                    >
-                      {packet.atlasFiled
-                        ? field.online
-                          ? "Filed on Atlas desk"
-                          : "Queued in offline outbox"
-                        : field.online
-                          ? "File Atlas draft"
-                          : "Queue Atlas draft offline"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        downloadTextFile(
-                          `${job.code.toLowerCase()}-takeoff.csv`,
-                          buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
-                          "text/csv;charset=utf-8",
-                        )
-                      }
-                      className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
-                    >
-                      <Download className="size-3.5" aria-hidden />
-                      <span>Export CSV</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm text-sage">Seal the packet before filing to Atlas.</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadTextFile(
-                        `${job.code.toLowerCase()}-provisional-takeoff.csv`,
-                        buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
-                        "text/csv;charset=utf-8",
-                      )
-                    }
-                    className="inline-flex min-h-10 items-center gap-1.5 border border-line-strong px-3 text-xs"
-                  >
-                    <Download className="size-3.5" aria-hidden />
-                    <span>Export provisional CSV</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        <div className="flex flex-col gap-4">
-          <TakeoffBreakdownChart planes={planes} sheet={sheet} />
-
-          <section className="border border-line p-3">
-            <p className="eyebrow">Field estimate parameters</p>
-            <p className="mt-2 text-xs text-sage">Waste allowance</p>
-            <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-              {[0.06, 0.08, 0.12, 0.15].map((w) => {
-                const active = Math.abs(sheet.waste - w) < 0.005;
-                return (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => field.setWasteOverride(w)}
-                    className={`min-h-11 border text-xs ${active ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
-                  >
-                    {Math.round(w * 100)}%
-                  </button>
-                );
-              })}
-            </div>
-            <label className="mt-3 block text-xs text-sage" htmlFor="unit-cost">
-              Installed material allowance ($ / square)
-              <input
-                id="unit-cost"
-                type="number"
-                min={20}
-                max={2000}
-                value={field.unitCostPerSquare}
-                onChange={(e) => field.setUnitCost(Number(e.target.value) || 145)}
-                className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base text-ink"
-              />
-            </label>
-          </section>
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setAtlasView("takeoff")}
+            className={`min-h-10 border px-3 text-xs font-medium ${
+              atlasView === "takeoff" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"
+            }`}
+          >
+            Takeoff &amp; Client PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => setAtlasView("templates")}
+            className={`min-h-10 border px-3 text-xs font-medium ${
+              atlasView === "templates" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"
+            }`}
+          >
+            Auctum.atlas Form Templates ({field.formTemplates.length})
+          </button>
         </div>
+        <span className="stat text-xs text-sage">
+          Paired handset: {field.integrationSettings.pairedDeviceTag}
+        </span>
       </div>
 
-      <AtlasPdfReportPanel
-        key={job.id}
-        job={job}
-        walk={walk}
-        fix={field.fixes[job.id] ?? { mode: "none" }}
-        packet={packet}
-        unitCostPerSquare={field.unitCostPerSquare}
-        wasteOverride={field.wasteOverride}
-        defaultInspector={auth.currentUser?.displayName || auth.currentUser?.email || "Fieldwright Survey Unit"}
-      />
+      {atlasView === "templates" ? (
+        <AtlasFormStudio onJumpToSurveyForms={onJumpToSurveyForms} />
+      ) : (
+        <>
+          <div className="no-print grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)]">
+            <section>
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <p className="eyebrow">Atlas desk</p>
+                  <h2 className="wordmark mt-1 text-3xl">Takeoff</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenTriage}
+                  className="min-h-11 border border-ink bg-elevated px-3 text-xs font-medium text-ink"
+                >
+                  Evaluate Triage Rubric
+                </button>
+              </div>
+              <p className="mt-2 max-w-xl text-sm text-sage">
+                Same hairline dossier the Atlas estimate desk expects. Adjust waste or unit cost on site, export CSV, generate client PDF reports, or queue the draft offline.
+              </p>
+              <div className="mt-4 border border-line">
+                <div className="border-b border-line bg-paper-warm px-3 py-3">
+                  <p className="stat text-xs">{job.code}</p>
+                  <p className="wordmark text-2xl">{job.address}</p>
+                  <p className="text-sm text-sage">{job.place}</p>
+                </div>
+                <table className="w-full text-left text-sm">
+                  <tbody>
+                    {rows.map(([label, value]) => (
+                      <tr key={label} className="border-b border-line last:border-b-0">
+                        <th className="w-32 px-3 py-2 text-xs font-medium text-sage">{label}</th>
+                        <td className="stat px-3 py-2">{value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="border-t border-oxblood bg-paper px-3 py-3">
+                  {packet ? (
+                    <div className="space-y-2">
+                      <p className="stat break-all text-xs">Seal {packet.merkle.slice(0, 24)}</p>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          disabled={packet.atlasFiled}
+                          onClick={() => {
+                            field.fileAtlas(packet.id);
+                            const updated = useField.getState().packets.find((p) => p.id === packet.id);
+                            const curFix = field.fixes[job.id] ?? { mode: "none" as const };
+                            if (updated && field.online && auth.currentUser?.emailVerified) {
+                              void syncPacketToFirestore(auth.currentUser, updated, walk.photos ?? [], job, curFix).catch(() => {});
+                            }
+                          }}
+                          className="min-h-11 bg-ink px-3 text-sm text-paper disabled:opacity-50"
+                        >
+                          {packet.atlasFiled
+                            ? field.online
+                              ? "Filed on Atlas desk"
+                              : "Queued in offline outbox"
+                            : field.online
+                              ? "File Atlas draft"
+                              : "Queue Atlas draft offline"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              `${job.code.toLowerCase()}-takeoff.csv`,
+                              buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
+                              "text/csv;charset=utf-8",
+                            )
+                          }
+                          className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
+                        >
+                          <Download className="size-3.5" aria-hidden />
+                          <span>Export CSV</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm text-sage">Seal the packet before filing to Atlas.</p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadTextFile(
+                            `${job.code.toLowerCase()}-provisional-takeoff.csv`,
+                            buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
+                            "text/csv;charset=utf-8",
+                          )
+                        }
+                        className="inline-flex min-h-10 items-center gap-1.5 border border-line-strong px-3 text-xs"
+                      >
+                        <Download className="size-3.5" aria-hidden />
+                        <span>Export provisional CSV</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <div className="flex flex-col gap-4">
+              <TakeoffBreakdownChart planes={planes} sheet={sheet} />
+
+              <section className="border border-line p-3">
+                <p className="eyebrow">Field estimate parameters</p>
+                <p className="mt-2 text-xs text-sage">Waste allowance</p>
+                <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+                  {[0.06, 0.08, 0.12, 0.15].map((w) => {
+                    const active = Math.abs(sheet.waste - w) < 0.005;
+                    return (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => field.setWasteOverride(w)}
+                        className={`min-h-11 border text-xs ${active ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+                      >
+                        {Math.round(w * 100)}%
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="mt-3 block text-xs text-sage" htmlFor="unit-cost">
+                  Installed material allowance ($ / square)
+                  <input
+                    id="unit-cost"
+                    type="number"
+                    min={20}
+                    max={2000}
+                    value={field.unitCostPerSquare}
+                    onChange={(e) => field.setUnitCost(Number(e.target.value) || 145)}
+                    className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base text-ink"
+                  />
+                </label>
+              </section>
+            </div>
+          </div>
+
+          <AtlasPdfReportPanel
+            key={job.id}
+            job={job}
+            walk={walk}
+            fix={field.fixes[job.id] ?? { mode: "none" }}
+            packet={packet}
+            unitCostPerSquare={field.unitCostPerSquare}
+            wasteOverride={field.wasteOverride}
+            defaultInspector={auth.currentUser?.displayName || auth.currentUser?.email || "Fieldwright Survey Unit"}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -1631,6 +2012,7 @@ function Brief() {
       inferMs={live.inferMs}
       delegate={field.delegate}
       sources={SOURCES}
+      online={field.online}
       onResetBook={field.resetBook}
     />
   );

@@ -55,8 +55,8 @@ export function GateCalibrationRadar({ axes }: { axes: RadarAxis[] }) {
           {passingCount}/{axes.length} at gate
         </p>
       </div>
-      <div className="mt-2 grid items-center gap-3 sm:grid-cols-[240px_minmax(0,1fr)]">
-        <svg viewBox={`0 0 ${size} ${size}`} className="mx-auto w-full max-w-[240px]" role="img" aria-label="8-axis survey gate calibration radar chart">
+      <div className="mt-2 grid grid-cols-1 items-center gap-3">
+        <svg viewBox={`0 0 ${size} ${size}`} className="mx-auto w-full max-w-[205px]" role="img" aria-label="8-axis survey gate calibration radar chart">
           {[0.25, 0.5, 0.75, 1].map((lvl) => (
             <path key={lvl} d={ringPath(lvl)} fill="none" stroke="var(--color-line)" strokeWidth="1" />
           ))}
@@ -99,26 +99,28 @@ export function GateCalibrationRadar({ axes }: { axes: RadarAxis[] }) {
             );
           })}
         </svg>
-        <div className="space-y-2">
-          <div className="border-b border-line pb-2">
-            <p className="eyebrow">Selected axis</p>
-            <p className="stat mt-1 text-base text-ink">
-              {focused.label} · {(focused.value * 100).toFixed(0)}%
-            </p>
+        <div className="space-y-2 border-t border-line pt-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-2">
+            <div>
+              <p className="eyebrow">Selected axis</p>
+              <p className="stat mt-0.5 text-sm text-ink">
+                {focused.label} · {(focused.value * 100).toFixed(0)}%
+              </p>
+            </div>
             <p className="stat text-xs text-sage">
               Gate {(focused.threshold * 100).toFixed(0)}% · {focused.value >= focused.threshold ? "PASS" : "BELOW GATE"}
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
             {axes.map((axis) => (
               <button
                 key={axis.id}
                 type="button"
                 onClick={() => setFocusId(axis.id)}
-                className={`flex min-h-8 items-center justify-between text-left text-xs ${axis.id === focused.id ? "font-semibold text-ink" : "text-sage"}`}
+                className={`flex min-h-7 items-center justify-between gap-2 text-left text-xs ${axis.id === focused.id ? "font-semibold text-ink" : "text-sage"}`}
               >
-                <span>{axis.label}</span>
-                <span className="stat">{axis.value.toFixed(2)}</span>
+                <span className="truncate">{axis.label}</span>
+                <span className="stat shrink-0">{axis.value.toFixed(2)}</span>
               </button>
             ))}
           </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { BookOpen, Cpu, Download, Layers, Printer, RotateCcw, Smartphone } from "lucide-react";
+import { BookOpen, Cpu, Download, Layers, Printer, Radar, RotateCcw, Smartphone } from "lucide-react";
+import { ResearchRadarPanel } from "@/components/field/ResearchRadarPanel";
 import { K_DENSE_ADAPTERS, type DelegateId } from "@/field/model";
 
 export interface SourceRef {
@@ -8,7 +9,7 @@ export interface SourceRef {
   use: string;
 }
 
-type ManualTab = "manual" | "posters" | "tech";
+type ManualTab = "manual" | "posters" | "tech" | "radar";
 
 const FIELD_SOPS: Array<{
   code: string;
@@ -108,17 +109,17 @@ const TECH_LAYERS: Array<{
   },
   {
     layer: "L2 · Spatial & Weather GIS",
-    title: "Dual-Mode WebGIS & Live Radar Overlays",
-    stack: "@vis.gl/react-google-maps · NOAA NWS API · IEM NEXRAD Tiles · PlatMap SVG",
+    title: "Dual-Mode WebGIS, Thermal IR & Radar",
+    stack: "@vis.gl/react-google-maps · NOAA NWS API · IEM NEXRAD · Ironbow Thermal Tiles · PlatMap",
     detail:
-      "Pairs live Google Maps Satellite + Roads with server-proxied NEXRAD reflectivity tiles (ImageMapType) and NWS active storm alert polygons. Falls back immediately to zero-network PlatMap SVG and GNSS + DeviceOrientation clinometer.",
+      "Both Google Maps Live and Offline PlatMap toggle cleanly between Vector, Hybrid Satellite, and Ironbow Thermal Infrared overlays (plus live NEXRAD precipitation radar and NWS alert polygons online).",
   },
   {
-    layer: "L3 · On-Device Vision Rig",
-    title: "Multi-Head Roof & Structure Inference",
-    stack: "RoofStructNet · SAM 2 · YOLOv8-OBB · OBMv2 · SAViT-NeRF · 3DGS · PaddleOCR",
+    layer: "L3 · On-Device Edge AI Stack",
+    title: "Offline Vision Rig, Edge Gallery & WebAI",
+    stack: "Hugging Face Transformers.js (CLIP + Whisper) · Google Edge Gallery (Gemma 3n / FunctionGemma) · Masternex.os",
     detail:
-      "Pluggable head telemetry across NPU, WebGPU, and CPU/WASM delegates with thermal-aware stride throttling (1/1 -> 1/2 -> 1/4) so handsets stay under thermal ceiling while projecting 2D defects into roof planes.",
+      "Pairs RoofStructNet/SAM2/OBMv2 geometry with browser-cached Hugging Face models (Whisper Tiny EN, CLIP ViT-B/32, LaMini-Flan-T5), Android LiteRT Edge Gallery handoffs, and Masternex.os local truck-node OpenAI gateways.",
   },
   {
     layer: "L4 · Multimodal Gemini Proxy",
@@ -141,12 +142,14 @@ export function FieldManualSection({
   inferMs,
   delegate,
   sources,
+  online = true,
   onResetBook,
 }: {
   inferEvery: number;
   inferMs: number;
   delegate: DelegateId;
   sources: SourceRef[];
+  online?: boolean;
   onResetBook: () => void;
 }) {
   const [tab, setTab] = useState<ManualTab>("manual");
@@ -175,7 +178,7 @@ export function FieldManualSection({
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <button
           type="button"
           onClick={() => setTab("manual")}
@@ -205,6 +208,16 @@ export function FieldManualSection({
         >
           <Cpu className="size-4 shrink-0" aria-hidden />
           <span>Tech Overview</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("radar")}
+          className={`inline-flex min-h-11 items-center justify-center gap-2 border px-3 text-xs font-medium sm:text-sm ${
+            tab === "radar" ? "border-ink bg-ink text-paper" : "border-line-strong bg-elevated text-ink"
+          }`}
+        >
+          <Radar className="size-4 shrink-0" aria-hidden />
+          <span>R&amp;D Upgrade Radar</span>
         </button>
       </div>
 
@@ -575,6 +588,8 @@ export function FieldManualSection({
           </section>
         </div>
       )}
+
+      {tab === "radar" && <ResearchRadarPanel online={online} />}
 
       {/* Persistent Actions */}
       <div className="no-print flex flex-wrap gap-3 border-t border-line pt-4">

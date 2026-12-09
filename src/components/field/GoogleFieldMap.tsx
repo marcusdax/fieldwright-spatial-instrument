@@ -11,8 +11,9 @@ import {
   useMap,
   useMapsLibrary,
 } from "@vis.gl/react-google-maps";
-import { AlertTriangle, CloudRain, ExternalLink, Plus, RefreshCw, Satellite } from "lucide-react";
+import { AlertTriangle, CloudRain, ExternalLink, Flame, Map as MapIcon, Plus, RefreshCw, Satellite } from "lucide-react";
 import type { Fix, Job } from "@/field/model";
+import { createGoogleThermalTileUrl, type MapLayerMode } from "@/field/thermalMap";
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
 
@@ -110,7 +111,8 @@ function MapsInner({
   const coreLib = useMapsLibrary("core");
 
   const activeJob = jobs.find((j) => j.id === activeId) ?? jobs[0]!;
-  const [mapTypeId, setMapTypeId] = useState<"hybrid" | "roadmap">("hybrid");
+  const [layerMode, setLayerMode] = useState<MapLayerMode>("hybrid");
+  const [thermalBase, setThermalBase] = useState<"hybrid" | "roadmap">("hybrid");
   const [pinMode, setPinMode] = useState(false);
   const [radarOn, setRadarOn] = useState(false);
   const [weatherLoading, setWeatherLoading] = useState(false);
@@ -121,6 +123,9 @@ function MapsInner({
   const [infoJob, setInfoJob] = useState<Job | null>(null);
   const [infoAnchor, setInfoAnchor] = useState<AdvancedMarkerInstance | null>(null);
 
+  const effectiveMapTypeId = layerMode === "vector" ? "roadmap" : layerMode === "hybrid" ? "hybrid" : thermalBase;
+  const thermalOn = layerMode === "thermal";
+
   const handleMarkerSelect = useCallback(
     (job: Job, marker: AdvancedMarkerInstance) => {
       setInfoJob(job);
@@ -129,6 +134,38 @@ function MapsInner({
     },
     [onPick],
   );
+
+  // Mount / unmount Ironbow Thermal Infrared tile overlay (ImageMapType)
+  useEffect(() => {
+    if (!thermalOn || !map || !mapsLib || !coreLib) return;
+
+    const thermalLayer = new mapsLib.ImageMapType({
+      name: "Thermal IR Overlay",
+      alt: "Roof surface thermal delta & moisture signature",
+      tileSize: new coreLib.Size(256, 256),
+      maxZoom: 21,
+      minZoom: 4,
+      opacity: 0.68,
+      getTileUrl: (coord: { x: number; y: number } | null, zoom: number) => {
+        if (!coord || zoom < 4 || zoom > 21) return "";
+        const maxTile = 1 << zoom;
+        const x = ((coord.x % maxTile) + maxTile) % maxTile;
+        const y = coord.y;
+        if (y < 0 || y >= maxTile) return "";
+        return createGoogleThermalTileUrl(zoom, x, y, jobs);
+      },
+    });
+
+    map.overlayMapTypes.insertAt(0, thermalLayer);
+
+    return () => {
+      const layers = map.overlayMapTypes.getArray();
+      const idx = layers.indexOf(thermalLayer);
+      if (idx >= 0) {
+        map.overlayMapTypes.removeAt(idx);
+      }
+    };
+  }, [thermalOn, map, mapsLib, coreLib, jobs]);
 
   // Mount / unmount live precipitation radar tile overlay (ImageMapType)
   useEffect(() => {
@@ -151,7 +188,8 @@ function MapsInner({
       },
     });
 
-    map.overlayMapTypes.insertAt(0, radarLayer);
+    const insertIdx = map.overlayMapTypes.getLength();
+    map.overlayMapTypes.insertAt(insertIdx, radarLayer);
 
     return () => {
       const layers = map.overlayMapTypes.getArray();
@@ -240,8 +278,8 @@ function MapsInner({
   useEffect(() => {
     if (!map) return;
     map.panTo({ lat: activeJob.lat, lng: activeJob.lon });
-    map.setZoom(radarOn ? 8 : 14);
-  }, [radarOn, map, activeJob.lat, activeJob.lon]);
+    map.setZoom(radarOn ? 8 : layerMode === "thermal" ? 17 : 15);
+  }, [radarOn, layerMode, map, activeJob.lat, activeJob.lon]);
 
   if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
     return (
@@ -258,14 +296,50 @@ function MapsInner({
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-elevated px-2.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setMapTypeId((m) => (m === "hybrid" ? "roadmap" : "hybrid"))}
-            className="inline-flex min-h-9 items-center gap-1.5 border border-line-strong bg-paper px-2.5 text-xs text-ink"
-          >
-            <Satellite className="size-3.5" aria-hidden />
-            <span>{mapTypeId === "hybrid" ? "Satellite + Roads" : "Roadmap"}</span>
-          </button>
+          {/* Standard Vector / Hybrid Satellite / Thermal Infrared Switcher */}
+          <div className="inline-flex border border-line-strong bg-paper" role="group" aria-label="Google Map view layer">
+            <button
+              type="button"
+              onClick={() => setLayerMode("vector")}
+              className={`inline-flex min-h-9 items-center gap-1 px-2 text-xs whitespace-nowrap ${
+                layerMode === "vector" ? "bg-ink text-paper" : "text-ink"
+              }`}
+            >
+              <MapIcon className="size-3.5" aria-hidden />
+              <span>Vector</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayerMode("hybrid")}
+              className={`inline-flex min-h-9 items-center gap-1 border-x border-line-strong px-2 text-xs whitespace-nowrap ${
+                layerMode === "hybrid" ? "bg-ink text-paper" : "text-ink"
+              }`}
+            >
+              <Satellite className="size-3.5" aria-hidden />
+              <span>Hybrid Sat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayerMode("thermal")}
+              className={`inline-flex min-h-9 items-center gap-1 px-2 text-xs whitespace-nowrap ${
+                layerMode === "thermal" ? "bg-oxblood text-paper" : "text-ink"
+              }`}
+            >
+              <Flame className="size-3.5" aria-hidden />
+              <span>Thermal IR</span>
+            </button>
+          </div>
+
+          {thermalOn && (
+            <button
+              type="button"
+              onClick={() => setThermalBase((b) => (b === "hybrid" ? "roadmap" : "hybrid"))}
+              className="inline-flex min-h-9 items-center border border-line-strong bg-paper px-2 text-[11px] text-ink"
+            >
+              Base: {thermalBase === "hybrid" ? "Sat" : "Vector"}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setPinMode((v) => !v)}
@@ -283,7 +357,7 @@ function MapsInner({
             }`}
           >
             <CloudRain className="size-3.5" aria-hidden />
-            <span>{radarOn ? "Weather Radar: ON" : "Weather Radar"}</span>
+            <span>{radarOn ? "Radar: ON" : "Weather Radar"}</span>
             {radarOn && activeAlerts.length > 0 && (
               <span className="ml-0.5 bg-oxblood px-1.5 py-0.5 font-mono text-[10px] text-paper">
                 {activeAlerts.length}
@@ -300,9 +374,9 @@ function MapsInner({
         <GoogleMap
           className="h-full w-full"
           defaultCenter={{ lat: activeJob.lat, lng: activeJob.lon }}
-          defaultZoom={radarOn ? 9 : 14}
+          defaultZoom={radarOn ? 9 : 15}
           mapId="DEMO_MAP_ID"
-          mapTypeId={mapTypeId}
+          mapTypeId={effectiveMapTypeId}
           gestureHandling="greedy"
           disableDefaultUI={false}
           internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
@@ -345,6 +419,29 @@ function MapsInner({
           )}
         </GoogleMap>
       </div>
+
+      {thermalOn && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper-warm px-3 py-2 text-[11px]">
+          <div className="flex items-center gap-2">
+            <span className="eyebrow text-oxblood">Thermal IR · Ironbow ΔT</span>
+            <span className="stat text-sage">62°F</span>
+            <div
+              className="h-2.5 w-28 border border-line-strong"
+              style={{
+                background:
+                  "linear-gradient(90deg, #0a0624 0%, #360e6c 20%, #841a72 40%, #ca3e36 60%, #f68e10 80%, #fffdc6 100%)",
+              }}
+              aria-label="Ironbow infrared temperature gradient from 62 degrees Fahrenheit to 148 degrees Fahrenheit"
+            />
+            <span className="stat text-ink">148°F</span>
+          </div>
+          <span className="text-sage">
+            {activeJob.pitchRise < 2
+              ? `${activeJob.code}: Low-slope moisture basin shows cool violet/magenta pocket inside warm membrane perimeter.`
+              : `${activeJob.code}: Sunlit ridge heat plume & flashing seam thermal anomaly highlighted.`}
+          </span>
+        </div>
+      )}
 
       {radarOn && (
         <div className="border-t border-line bg-elevated px-3 py-2.5 text-xs">
@@ -468,7 +565,9 @@ function MapsInner({
             ? "Click any rooftop on Google Maps to create a new parcel intake."
             : radarOn
               ? "Zoom out slightly (mouse wheel or − button) to inspect regional storm cells and warning polygons."
-              : "Tap a parcel marker to inspect its roof dossier or switch to Offline Vector Cache anytime."}
+              : thermalOn
+                ? "Thermal IR layer shows roof radiant ΔT and moisture traps over parcel coordinates."
+                : "Tap a parcel marker to inspect its roof dossier or switch to Offline Vector Cache anytime."}
         </span>
         <span className="stat">Google Maps Platform</span>
       </div>

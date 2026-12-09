@@ -3,6 +3,9 @@ import { appendRecord, merkleRoot, type EvidenceRecord } from "@/field/chain";
 import {
   allJobs,
   buildCustomJob,
+  DEFAULT_FORM_TEMPLATES,
+  DEFAULT_INTEGRATION_SETTINGS,
+  DEFAULT_USER_COMPANY_PROFILE,
   emptyWalk,
   jobById,
   JOBS,
@@ -10,11 +13,16 @@ import {
   type CaptureThumb,
   type DelegateId,
   type Fix,
+  type FormSubmission,
+  type FormTemplate,
   type HeadId,
+  type IntegrationSettings,
   type Job,
   type OutboxItem,
+  type QueuedEmail,
   type SitePhoto,
   type StageViewMode,
+  type UserCompanyProfile,
   type ViewId,
   type VoiceFinding,
   type Walk,
@@ -60,6 +68,11 @@ type Persisted = {
   selectedPlane: string | null;
   unitCostPerSquare: number;
   wasteOverride: number | null;
+  userCompanyProfile: UserCompanyProfile;
+  integrationSettings: IntegrationSettings;
+  emailOutbox: QueuedEmail[];
+  formTemplates: FormTemplate[];
+  formSubmissions: FormSubmission[];
 };
 
 const KEY = "fieldwright-spatial-v2";
@@ -91,6 +104,11 @@ const initial: Persisted = {
   selectedPlane: "n",
   unitCostPerSquare: 145,
   wasteOverride: null,
+  userCompanyProfile: DEFAULT_USER_COMPANY_PROFILE,
+  integrationSettings: DEFAULT_INTEGRATION_SETTINGS,
+  emailOutbox: [],
+  formTemplates: DEFAULT_FORM_TEMPLATES,
+  formSubmissions: [],
 };
 
 type FieldState = Persisted & {
@@ -98,6 +116,7 @@ type FieldState = Persisted & {
   sealing: boolean;
   sealError: string;
   verifyNote: string;
+  flushingEmails: boolean;
   hydrate: () => void;
   setView: (view: ViewId) => void;
   setJob: (id: string) => void;
@@ -142,6 +161,16 @@ type FieldState = Persisted & {
   fileAtlas: (packetId: string) => void;
   flushOutbox: () => void;
   setVerifyNote: (note: string) => void;
+  updateUserCompanyProfile: (patch: Partial<UserCompanyProfile>) => void;
+  updateIntegrationSettings: (patch: Partial<IntegrationSettings>) => void;
+  queueEmail: (email: Omit<QueuedEmail, "id" | "createdAt" | "sentAt" | "status">) => Promise<QueuedEmail>;
+  flushEmailOutbox: () => Promise<void>;
+  removeEmail: (id: string) => void;
+  upsertFormTemplate: (template: FormTemplate) => void;
+  transferTemplateToField: (templateId: string) => void;
+  importFormTemplates: (templates: FormTemplate[]) => void;
+  deleteFormTemplate: (templateId: string) => void;
+  saveFormSubmission: (submission: FormSubmission) => void;
   resetBook: () => void;
 };
 
@@ -171,6 +200,11 @@ function persist(state: FieldState) {
     selectedPlane: state.selectedPlane,
     unitCostPerSquare: state.unitCostPerSquare,
     wasteOverride: state.wasteOverride,
+    userCompanyProfile: state.userCompanyProfile,
+    integrationSettings: state.integrationSettings,
+    emailOutbox: state.emailOutbox,
+    formTemplates: state.formTemplates,
+    formSubmissions: state.formSubmissions,
   };
   try {
     window.localStorage.setItem(KEY, JSON.stringify(data));
@@ -202,6 +236,7 @@ export const useField = create<FieldState>((set, get) => ({
   sealing: false,
   sealError: "",
   verifyNote: "",
+  flushingEmails: false,
   hydrate: () => {
     if (typeof window === "undefined" || get().hydrated) return;
     try {
@@ -227,6 +262,14 @@ export const useField = create<FieldState>((set, get) => ({
         walks: mergedWalks,
         fixes: { ...seededFixes, ...saved.fixes },
         outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
+        userCompanyProfile: { ...DEFAULT_USER_COMPANY_PROFILE, ...(saved.userCompanyProfile ?? {}) },
+        integrationSettings: { ...DEFAULT_INTEGRATION_SETTINGS, ...(saved.integrationSettings ?? {}) },
+        emailOutbox: Array.isArray(saved.emailOutbox) ? saved.emailOutbox : [],
+        formTemplates:
+          Array.isArray(saved.formTemplates) && saved.formTemplates.length > 0
+            ? saved.formTemplates
+            : DEFAULT_FORM_TEMPLATES,
+        formSubmissions: Array.isArray(saved.formSubmissions) ? saved.formSubmissions : [],
         stageMode: saved.stageMode ?? (saved.plan ? "plan" : "iso"),
         hydrated: true,
       });
@@ -746,12 +789,169 @@ export const useField = create<FieldState>((set, get) => ({
     persist(get());
   },
   setVerifyNote: (note) => set({ verifyNote: note }),
+  updateUserCompanyProfile: (patch) => {
+    set({
+      userCompanyProfile: { ...get().userCompanyProfile, ...patch },
+    });
+    persist(get());
+  },
+  updateIntegrationSettings: (patch) => {
+    set({
+      integrationSettings: { ...get().integrationSettings, ...patch },
+    });
+    persist(get());
+  },
+  queueEmail: async (input) => {
+    const now = new Date().toISOString();
+    const item: QueuedEmail = {
+      ...input,
+      id: `eml-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now,
+      sentAt: null,
+      status: "queued",
+      dispatchDetail: get().online
+        ? "Dispatching..."
+        : "Queued offline — waiting for signal to return.",
+    };
+    set({
+      emailOutbox: [item, ...get().emailOutbox].slice(0, 40),
+    });
+    persist(get());
+    if (get().online) {
+      await get().flushEmailOutbox();
+      return get().emailOutbox.find((e) => e.id === item.id) ?? item;
+    }
+    return item;
+  },
+  flushEmailOutbox: async () => {
+    const state = get();
+    if (!state.online || state.flushingEmails) return;
+    const pending = state.emailOutbox.filter((e) => e.status === "queued" || e.status === "error");
+    if (pending.length === 0) return;
+
+    set({ flushingEmails: true });
+    try {
+      const updates: Record<string, Partial<QueuedEmail>> = {};
+      for (const email of pending) {
+        try {
+          const resp = await fetch("/api/email/dispatch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              to: email.to,
+              cc: email.cc,
+              subject: email.subject,
+              body: email.body,
+              jobCode: email.jobCode,
+              attachmentKind: email.attachmentKind,
+              attachmentNames: email.attachmentNames,
+              fromName: state.userCompanyProfile.inspectorName,
+              fromEmail: state.userCompanyProfile.replyToEmail || state.userCompanyProfile.companyEmail,
+              companyName: state.userCompanyProfile.companyName,
+            }),
+          });
+          const data = (await resp.json()) as {
+            status?: "dispatched" | "prepared_eml";
+            detail?: string;
+            emlContent?: string;
+            error?: string;
+          };
+          if (!resp.ok) {
+            updates[email.id] = {
+              status: "error",
+              dispatchDetail: data.error || `HTTP ${resp.status}`,
+            };
+          } else {
+            updates[email.id] = {
+              status: data.status === "dispatched" ? "dispatched" : "prepared_eml",
+              sentAt: new Date().toISOString(),
+              dispatchDetail: data.detail || "Processed via server email relay.",
+              emlContent: data.emlContent,
+            };
+          }
+        } catch (err) {
+          updates[email.id] = {
+            status: "queued",
+            dispatchDetail: err instanceof Error ? err.message : "Network unavailable — kept in queue.",
+          };
+        }
+      }
+      set({
+        emailOutbox: get().emailOutbox.map((e) => (updates[e.id] ? { ...e, ...updates[e.id] } : e)),
+        flushingEmails: false,
+      });
+      persist(get());
+    } finally {
+      if (get().flushingEmails) {
+        set({ flushingEmails: false });
+      }
+    }
+  },
+  removeEmail: (id) => {
+    set({
+      emailOutbox: get().emailOutbox.filter((e) => e.id !== id),
+    });
+    persist(get());
+  },
+  upsertFormTemplate: (template) => {
+    const existing = get().formTemplates;
+    const exists = existing.some((t) => t.id === template.id);
+    const next = exists
+      ? existing.map((t) => (t.id === template.id ? template : t))
+      : [template, ...existing];
+    set({ formTemplates: next });
+    persist(get());
+  },
+  transferTemplateToField: (templateId) => {
+    const now = new Date().toISOString();
+    const deviceTag = get().integrationSettings.pairedDeviceTag || "FIELDWRIGHT-HANDSET-01";
+    set({
+      formTemplates: get().formTemplates.map((t) =>
+        t.id === templateId
+          ? {
+              ...t,
+              transferredToField: true,
+              pairedDeviceTag: deviceTag,
+              version: t.version + 1,
+              updatedAt: now,
+            }
+          : t,
+      ),
+    });
+    persist(get());
+  },
+  importFormTemplates: (incoming) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const map = new Map(get().formTemplates.map((t) => [t.id, t]));
+    for (const tpl of incoming) {
+      if (tpl?.id && tpl?.title && Array.isArray(tpl.fields)) {
+        map.set(tpl.id, { ...tpl, transferredToField: true });
+      }
+    }
+    set({ formTemplates: Array.from(map.values()) });
+    persist(get());
+  },
+  deleteFormTemplate: (templateId) => {
+    set({
+      formTemplates: get().formTemplates.filter((t) => t.id !== templateId),
+    });
+    persist(get());
+  },
+  saveFormSubmission: (submission) => {
+    const existing = get().formSubmissions;
+    const exists = existing.some((s) => s.id === submission.id);
+    const next = exists
+      ? existing.map((s) => (s.id === submission.id ? submission : s))
+      : [submission, ...existing];
+    set({ formSubmissions: next.slice(0, 60) });
+    persist(get());
+  },
   resetBook: () => {
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(KEY);
       window.localStorage.removeItem("fieldwright-spatial-v1");
     }
     applySunlightClass(false);
-    set({ ...initial, hydrated: true, sealing: false, sealError: "", verifyNote: "" });
+    set({ ...initial, hydrated: true, sealing: false, sealError: "", verifyNote: "", flushingEmails: false });
   },
 }));

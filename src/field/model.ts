@@ -736,3 +736,321 @@ export const K_DENSE_ADAPTERS: {
   { head: "Stamp", model: "PaddleOCR Mobile", role: "Shingle / membrane label verification", budgetTarget: "16 ms / CPU-DSP", gateLink: "Label" },
   { head: "Splats", model: "SAViT-NeRF + LiDAR-3DGS", role: "Cross-view normal consistency & damage field", budgetTarget: "61 ms / Stride 1/2", gateLink: "Normals" },
 ];
+
+export type UserCompanyProfile = {
+  inspectorName: string;
+  inspectorTitle: string;
+  licenseId: string;
+  inspectorPhone: string;
+  replyToEmail: string;
+  companyName: string;
+  companyAddress: string;
+  companyPhone: string;
+  companyEmail: string;
+  companyWebsite: string;
+  reportDisclaimer: string;
+};
+
+export const DEFAULT_USER_COMPANY_PROFILE: UserCompanyProfile = {
+  inspectorName: "Fieldwright Certified Inspector",
+  inspectorTitle: "Senior Spatial Roof Surveyor",
+  licenseId: "HAAG-FW-2026",
+  inspectorPhone: "(817) 555-0194",
+  replyToEmail: "",
+  companyName: "Auctum Fieldwright Associates",
+  companyAddress: "400 Odasi Survey Plaza, Fort Worth, TX 76102",
+  companyPhone: "(817) 555-0100",
+  companyEmail: "desk@auctum.atlas",
+  companyWebsite: "https://auctum.atlas",
+  reportDisclaimer:
+    "Observations reflect calibrated field geometry, geotagged site plates, and cryptographic record chains sealed at time of inspection.",
+};
+
+export type IntegrationSettings = {
+  atlasWorkspaceId: string;
+  pairedDeviceTag: string;
+  atlasEndpointUrl: string;
+  autoSyncOnOnline: boolean;
+  autoDispatchEmails: boolean;
+  hapticSoundEnabled: boolean;
+  masternexEndpointUrl: string;
+  masternexModelId: string;
+};
+
+export const DEFAULT_INTEGRATION_SETTINGS: IntegrationSettings = {
+  atlasWorkspaceId: "AUCTUM-DFW-01",
+  pairedDeviceTag: "FIELDWRIGHT-HANDSET-01",
+  atlasEndpointUrl: "https://auctum.atlas/api/relay",
+  autoSyncOnOnline: true,
+  autoDispatchEmails: true,
+  hapticSoundEnabled: true,
+  masternexEndpointUrl: "http://127.0.0.1:11434/v1",
+  masternexModelId: "qwen2.5-vl-7b-instruct",
+};
+
+export type QueuedEmail = {
+  id: string;
+  to: string;
+  cc: string;
+  subject: string;
+  body: string;
+  jobCode: string;
+  attachmentKind: "pdf-summary" | "populated-form" | "evidence-bundle" | "general";
+  attachmentNames: string[];
+  createdAt: string;
+  sentAt: string | null;
+  status: "queued" | "dispatched" | "prepared_eml" | "error";
+  dispatchDetail?: string;
+  emlContent?: string;
+};
+
+export type FormFieldType = "text" | "textarea" | "number" | "select" | "checkbox" | "date";
+
+export type FormAutoBind =
+  | "none"
+  | "job.code"
+  | "job.address"
+  | "job.place"
+  | "job.roofClass"
+  | "job.storm"
+  | "takeoff.pitch"
+  | "takeoff.area"
+  | "takeoff.squares"
+  | "takeoff.orderSquares"
+  | "takeoff.ridgeLf"
+  | "takeoff.hipLf"
+  | "takeoff.eaveLf"
+  | "takeoff.material"
+  | "takeoff.estCost"
+  | "walk.scaleFt"
+  | "walk.plumb"
+  | "walk.fieldNotes"
+  | "findings.summary"
+  | "packet.merkle"
+  | "user.name"
+  | "user.license"
+  | "user.email"
+  | "company.name"
+  | "company.address";
+
+export const FORM_BIND_LABELS: Record<FormAutoBind, string> = {
+  none: "Manual entry (no auto-fill)",
+  "job.code": "Parcel / Job Code",
+  "job.address": "Property Street Address",
+  "job.place": "City / State",
+  "job.roofClass": "Roof Class / Archetype",
+  "job.storm": "Storm Event Note",
+  "takeoff.pitch": "Pitch Ratio & Slope Deg",
+  "takeoff.area": "Net Roof Area (sq ft)",
+  "takeoff.squares": "Net Roof Squares",
+  "takeoff.orderSquares": "Order Squares (+Waste)",
+  "takeoff.ridgeLf": "Ridge Length (lf)",
+  "takeoff.hipLf": "Hip Length (lf)",
+  "takeoff.eaveLf": "Eave Length (lf)",
+  "takeoff.material": "Material Spec / OCR Truth",
+  "takeoff.estCost": "Est. Material Cost ($)",
+  "walk.scaleFt": "Eave Scale Datum (ft)",
+  "walk.plumb": "Clinometer Lean (deg)",
+  "walk.fieldNotes": "Inspector Field Memo",
+  "findings.summary": "Defect & Voice Findings Summary",
+  "packet.merkle": "Sealed Merkle Root",
+  "user.name": "Inspector Full Name",
+  "user.license": "Inspector License ID",
+  "user.email": "Inspector Email",
+  "company.name": "Company Name",
+  "company.address": "Company Address",
+};
+
+export type FormFieldDef = {
+  id: string;
+  label: string;
+  type: FormFieldType;
+  required?: boolean;
+  options?: string[];
+  autoBind: FormAutoBind;
+  defaultValue?: string;
+};
+
+export type FormTemplate = {
+  id: string;
+  code: string;
+  title: string;
+  category: string;
+  description: string;
+  source: "auctum.atlas" | "fieldwright";
+  version: number;
+  updatedAt: string;
+  transferredToField: boolean;
+  pairedDeviceTag: string;
+  includeSurveyImages: boolean;
+  fields: FormFieldDef[];
+};
+
+export type FormSubmission = {
+  id: string;
+  templateId: string;
+  templateTitle: string;
+  jobId: string;
+  jobCode: string;
+  submittedAt: string;
+  inspectorName: string;
+  companyName: string;
+  values: Record<string, string | boolean>;
+  attachedPhotoIds: string[];
+  status: "draft" | "submitted";
+};
+
+export const DEFAULT_FORM_TEMPLATES: FormTemplate[] = [
+  {
+    id: "tpl-hail-claim-01",
+    code: "ATLAS-HAIL-01",
+    title: "Insurance Hail & Wind Roof Claim Form",
+    category: "Claims / Insurance",
+    description:
+      "Carrier-ready loss verification form auto-populated from perimeter normals, takeoff measurements, voice defects, and SHA-256 photo plates.",
+    source: "auctum.atlas",
+    version: 1,
+    updatedAt: "2026-12-09T09:00:00.000Z",
+    transferredToField: true,
+    pairedDeviceTag: "FIELDWRIGHT-HANDSET-01",
+    includeSurveyImages: true,
+    fields: [
+      { id: "f-parcel", label: "Parcel ID", type: "text", required: true, autoBind: "job.code" },
+      { id: "f-addr", label: "Loss Property Address", type: "text", required: true, autoBind: "job.address" },
+      { id: "f-city", label: "Municipality / State", type: "text", autoBind: "job.place" },
+      { id: "f-storm", label: "Storm Event / Swath", type: "text", autoBind: "job.storm" },
+      { id: "f-class", label: "Roof Assembly & Class", type: "text", autoBind: "job.roofClass" },
+      { id: "f-pitch", label: "Verified Pitch / Slope", type: "text", autoBind: "takeoff.pitch" },
+      { id: "f-squares", label: "Order Squares (+Waste)", type: "text", autoBind: "takeoff.orderSquares" },
+      { id: "f-findings", label: "Damages & Voice Findings", type: "textarea", autoBind: "findings.summary" },
+      { id: "f-merkle", label: "AUCTUM Merkle Root", type: "text", autoBind: "packet.merkle" },
+      { id: "f-company", label: "Inspecting Company", type: "text", autoBind: "company.name" },
+      { id: "f-inspector", label: "Inspector & License", type: "text", autoBind: "user.name" },
+      {
+        id: "f-disposition",
+        label: "Carrier Recommendation",
+        type: "select",
+        options: ["Full Slope Replacement", "Targeted Flashing/Seam Repair", "Temporary Emergency Tarp", "No Storm Breach"],
+        autoBind: "none",
+        defaultValue: "Full Slope Replacement",
+      },
+      { id: "f-homeowner-ok", label: "Homeowner / Authorized Rep Signed Consent", type: "checkbox", autoBind: "none" },
+    ],
+  },
+  {
+    id: "tpl-scope-02",
+    code: "ATLAS-SCOPE-02",
+    title: "Contractor Scope & Material Work Order",
+    category: "Production / Takeoff",
+    description:
+      "Transfers linear ridge/hip/eave quantities, verified shingle/membrane label truth, and allowance cost directly to crew dispatch.",
+    source: "auctum.atlas",
+    version: 1,
+    updatedAt: "2026-12-09T09:00:00.000Z",
+    transferredToField: true,
+    pairedDeviceTag: "FIELDWRIGHT-HANDSET-01",
+    includeSurveyImages: true,
+    fields: [
+      { id: "s-addr", label: "Jobsite Address", type: "text", required: true, autoBind: "job.address" },
+      { id: "s-mat", label: "Material Truth Label", type: "text", autoBind: "takeoff.material" },
+      { id: "s-area", label: "Net Area (sq ft)", type: "text", autoBind: "takeoff.area" },
+      { id: "s-ridge", label: "Ridge Linear Feet", type: "text", autoBind: "takeoff.ridgeLf" },
+      { id: "s-hip", label: "Hip Linear Feet", type: "text", autoBind: "takeoff.hipLf" },
+      { id: "s-eave", label: "Eave Linear Feet", type: "text", autoBind: "takeoff.eaveLf" },
+      { id: "s-cost", label: "Estimated Material Allowance", type: "text", autoBind: "takeoff.estCost" },
+      { id: "s-notes", label: "Crew Access & Field Memo", type: "textarea", autoBind: "walk.fieldNotes" },
+      { id: "s-date", label: "Target Crew Start Date", type: "date", autoBind: "none" },
+    ],
+  },
+  {
+    id: "tpl-muni-03",
+    code: "ATLAS-MUNI-03",
+    title: "Municipal Steep-Slope & Structural Compliance",
+    category: "Engineering / Permit",
+    description:
+      "Draft template on Auctum.atlas ready for customization and transfer to paired Fieldwright field devices.",
+    source: "auctum.atlas",
+    version: 1,
+    updatedAt: "2026-12-09T09:00:00.000Z",
+    transferredToField: false,
+    pairedDeviceTag: "FIELDWRIGHT-HANDSET-01",
+    includeSurveyImages: true,
+    fields: [
+      { id: "m-code", label: "Permit Parcel Tag", type: "text", required: true, autoBind: "job.code" },
+      { id: "m-addr", label: "Structure Address", type: "text", required: true, autoBind: "job.address" },
+      { id: "m-scale", label: "Verified Eave Height (ft)", type: "text", autoBind: "walk.scaleFt" },
+      { id: "m-plumb", label: "Sighted Wall / Structure Lean", type: "text", autoBind: "walk.plumb" },
+      { id: "m-license", label: "Certifying License ID", type: "text", autoBind: "user.license" },
+      { id: "m-harness", label: "Steep-Slope Tie-Off Verified (>= 7:12)", type: "checkbox", autoBind: "none" },
+    ],
+  },
+];
+
+export function resolveAutoPopulatedValues(
+  template: FormTemplate,
+  ctx: {
+    job: Job;
+    walk: Walk;
+    unitCostPerSquare: number;
+    wasteOverride: number | null;
+    merkleRootHex?: string;
+    profile: UserCompanyProfile;
+    authEmail?: string | null;
+  },
+): Record<string, string | boolean> {
+  const sheet = takeoff(ctx.job, ctx.walk, ctx.wasteOverride);
+  const visibleFindings = liveFindings(ctx.job, ctx.walk).filter((f) => f.visible);
+  const findingsSummary =
+    visibleFindings.length > 0
+      ? visibleFindings
+          .map(
+            (f) =>
+              `[${f.planeId.toUpperCase()}] ${f.label} (${f.confidence.toFixed(2)} conf): ${f.detail}`,
+          )
+          .join("\n")
+      : "No structural or storm defects recorded.";
+
+  const bindMap: Record<Exclude<FormAutoBind, "none">, string> = {
+    "job.code": ctx.job.code,
+    "job.address": ctx.job.address,
+    "job.place": ctx.job.place,
+    "job.roofClass": ctx.job.roofClass,
+    "job.storm": ctx.job.storm,
+    "takeoff.pitch": `${sheet.pitchLabel} (${sheet.pitchDeg.toFixed(1)} deg)`,
+    "takeoff.area": `${Math.round(sheet.areaSqFt)} sq ft`,
+    "takeoff.squares": `${sheet.squares.toFixed(2)} sq`,
+    "takeoff.orderSquares": `${sheet.orderSquares.toFixed(2)} sq (${Math.round(sheet.waste * 100)}% waste)`,
+    "takeoff.ridgeLf": feet(sheet.ridgeLf),
+    "takeoff.hipLf": feet(sheet.hipLf),
+    "takeoff.eaveLf": feet(sheet.eaveLf),
+    "takeoff.material": ctx.walk.ocrConfirmed ? ctx.job.truthLabel : `${ctx.job.misread} (unconfirmed)`,
+    "takeoff.estCost": money(sheet.orderSquares * ctx.unitCostPerSquare),
+    "walk.scaleFt": ctx.walk.scaleFt != null ? `${ctx.walk.scaleFt.toFixed(1)} ft` : `${ctx.job.storyFt.toFixed(1)} ft nominal`,
+    "walk.plumb": `${ctx.walk.plumb.toFixed(2)} deg`,
+    "walk.fieldNotes": ctx.walk.fieldNotes?.trim() || "No additional field remarks.",
+    "findings.summary": findingsSummary,
+    "packet.merkle": ctx.merkleRootHex || "PROVISIONAL (unsealed)",
+    "user.name": ctx.profile.inspectorName || "Fieldwright Inspector",
+    "user.license": ctx.profile.licenseId || "Pending",
+    "user.email": ctx.profile.replyToEmail || ctx.authEmail || ctx.profile.companyEmail || "",
+    "company.name": ctx.profile.companyName || "Auctum Fieldwright",
+    "company.address": ctx.profile.companyAddress || "",
+  };
+
+  const out: Record<string, string | boolean> = {};
+  for (const field of template.fields) {
+    if (field.type === "checkbox") {
+      out[field.id] = field.defaultValue === "true";
+    } else if (field.autoBind !== "none") {
+      out[field.id] = bindMap[field.autoBind] ?? "";
+    } else if (field.defaultValue != null) {
+      out[field.id] = field.defaultValue;
+    } else if (field.type === "date") {
+      out[field.id] = new Date().toISOString().slice(0, 10);
+    } else {
+      out[field.id] = "";
+    }
+  }
+  return out;
+}
+

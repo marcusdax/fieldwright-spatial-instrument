@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Code2,
+  Cpu,
   ExternalLink,
   MapPin,
   MessageSquare,
@@ -14,10 +15,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { OfflineEdgeDesk } from "@/components/field/OfflineEdgeDesk";
+import {
+  parseTranscriptToVoiceFindingsOffline,
+  runOfflineOrLocalAdvisor,
+  transcribeAudioOffline,
+} from "@/field/edgeAi";
 import type { Fix, Job, VoiceFinding, Walk } from "@/field/model";
 import { useField } from "@/field/store";
 
-type DeskTab = "triage" | "maps" | "voice" | "chat";
+export type DeskTab = "triage" | "maps" | "voice" | "chat" | "edge";
 
 type NoulAnswer = { type: "noul"; noul: number; confidence: number };
 type ChoiceAnswer = {
@@ -59,13 +66,19 @@ type ChatMessage = {
   model?: string;
 };
 
-type ChatModelId = "gemini-4-hydrogen" | "gemini-3.1-flash-lite" | "gemini-4-neon" | "gemini-4-carbon";
+type ChatModelId =
+  | "gemini-4-hydrogen"
+  | "gemini-3.1-flash-lite"
+  | "gemini-4-neon"
+  | "gemini-4-carbon"
+  | "edge-local";
 
 const CHAT_MODELS: Array<{ id: ChatModelId; label: string; hint: string }> = [
   { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", hint: "Balanced field engineering" },
   { id: "gemini-3.1-flash-lite", label: "Flash Lite", hint: "Fast on-roof lookup" },
   { id: "gemini-4-neon", label: "Gemini 4 Neon", hint: "Complex structural & takeoff" },
   { id: "gemini-4-carbon", label: "Gemini 4 Carbon", hint: "Deep storm & audit reasoning" },
+  { id: "edge-local", label: "Edge AI / Masternex.os", hint: "Offline local node + HF cache" },
 ];
 
 function pcmFloat32ToBase64(float32: Float32Array): string {
@@ -327,6 +340,20 @@ export function FieldAIPanel({
     try {
       const currentState = useField.getState();
       const activeJob = job;
+
+      if (!online && input.transcript) {
+        const offlineItems = parseTranscriptToVoiceFindingsOffline(input.transcript, activeJob);
+        if (offlineItems.length > 0) {
+          currentState.attachVoiceFindings(offlineItems);
+          setExtractStatus(
+            `Parsed ${offlineItems.length} structured finding(s) offline via Edge JSON schema for ${activeJob.code}.`,
+          );
+        } else {
+          setExtractStatus("Transcript recorded offline — no defect phrases matched.");
+        }
+        return;
+      }
+
       const res = await fetch("/api/voice/extract-findings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -405,6 +432,35 @@ export function FieldAIPanel({
         setMemoRecording(false);
         if (chunks.length === 0) return;
         const blob = new Blob(chunks, { type: resolvedMime });
+
+        if (!online) {
+          setExtractBusy(true);
+          setExtractStatus("Running Hugging Face Whisper-Tiny.en offline ASR...");
+          void transcribeAudioOffline(blob, false)
+            .then(({ transcript, engine }) => {
+              if (transcript) {
+                setVoiceLogs((prev) => [
+                  ...prev.slice(-24),
+                  { id: `memo-edge-${Date.now()}`, speaker: "You", text: transcript },
+                ]);
+                const items = parseTranscriptToVoiceFindingsOffline(transcript, job);
+                if (items.length > 0) {
+                  useField.getState().attachVoiceFindings(items);
+                  setExtractStatus(`${engine}: Attached ${items.length} offline JSON finding(s).`);
+                } else {
+                  setExtractStatus(`${engine}: Transcribed "${transcript}".`);
+                }
+              } else {
+                setExtractStatus("Offline Whisper detected silence or short utterance.");
+              }
+            })
+            .catch((err) => {
+              setVoiceError(err instanceof Error ? err.message : "Offline Whisper transcription failed.");
+            })
+            .finally(() => setExtractBusy(false));
+          return;
+        }
+
         const reader = new FileReader();
         reader.onloadend = () => {
           const dataUrl = typeof reader.result === "string" ? reader.result : "";
@@ -573,6 +629,28 @@ export function FieldAIPanel({
     setChatError("");
 
     try {
+      if (!online || chatModel === "edge-local") {
+        const edgeRes = await runOfflineOrLocalAdvisor({
+          prompt: text,
+          job,
+          walk,
+          fix,
+          masternexEndpointUrl: field.integrationSettings.masternexEndpointUrl,
+          masternexModelId: field.integrationSettings.masternexModelId,
+          preferMasternex: true,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `m-${Date.now()}`,
+            role: "model",
+            text: edgeRes.text,
+            model: edgeRes.engine,
+          },
+        ]);
+        return;
+      }
+
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -640,12 +718,13 @@ export function FieldAIPanel({
           </button>
         </div>
 
-        <div className="grid grid-cols-4 border-b border-line bg-elevated">
+        <div className="grid grid-cols-5 border-b border-line bg-elevated">
           {(
             [
+              { id: "edge", label: "Edge AI", icon: Cpu },
               { id: "triage", label: "Triage", icon: Scale },
               { id: "maps", label: "Maps Info", icon: MapPin },
-              { id: "voice", label: "Live Voice", icon: Mic },
+              { id: "voice", label: "Voice", icon: Mic },
               { id: "chat", label: "Advisor", icon: MessageSquare },
             ] as const
           ).map((item) => {
@@ -656,7 +735,7 @@ export function FieldAIPanel({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex min-h-11 items-center justify-center gap-1.5 border-r border-line last:border-r-0 px-2 text-xs font-medium ${active ? "bg-ink text-paper" : "text-ink"}`}
+                className={`flex min-h-11 items-center justify-center gap-1 border-r border-line last:border-r-0 px-1.5 text-[11px] font-medium ${active ? "bg-ink text-paper" : "text-ink"}`}
               >
                 <Icon className="size-3.5 shrink-0" aria-hidden />
                 <span className="truncate">{item.label}</span>
@@ -667,7 +746,7 @@ export function FieldAIPanel({
 
         {!online && (
           <div className="border-b border-review bg-paper-warm px-4 py-2 text-xs text-review">
-            Device is set to OFFLINE. Toggle ONLINE in the header when signal returns to run cloud Gemini triage, grounding, voice, or chat.
+            OFFLINE MODE ACTIVE: Edge AI, offline Whisper Voice Memos, and Local/Masternex Advisor run without signal. Toggle ONLINE for cloud Gemini triage &amp; Maps grounding.
           </div>
         )}
 
@@ -905,7 +984,7 @@ export function FieldAIPanel({
 
                   <button
                     type="button"
-                    disabled={!online || voiceActive || extractBusy}
+                    disabled={voiceActive || extractBusy}
                     onClick={() => void toggleVoiceMemoRecording()}
                     className={`inline-flex min-h-11 items-center justify-center gap-2 border px-3 text-xs font-medium disabled:opacity-40 ${memoRecording ? "border-oxblood bg-oxblood text-paper" : "border-ink bg-paper text-ink"}`}
                   >
@@ -915,10 +994,38 @@ export function FieldAIPanel({
                         ? "Stop & Extract JSON"
                         : extractBusy
                           ? "Transcribing memo..."
-                          : "Record Voice Memo"}
+                          : online
+                            ? "Record Voice Memo"
+                            : "Offline Whisper Memo"}
                     </span>
                   </button>
                 </div>
+
+                {!online && (
+                  <div className="flex gap-2 border-t border-line pt-2">
+                    <input
+                      type="text"
+                      value={voicePrompt}
+                      onChange={(e) => setVoicePrompt(e.target.value)}
+                      placeholder="Offline speech/text -> JSON (e.g. Missing ridge cap on north slope)"
+                      className="min-h-10 flex-1 border border-line-strong bg-paper px-2.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={!voicePrompt.trim() || extractBusy}
+                      onClick={() => {
+                        const txt = voicePrompt.trim();
+                        if (!txt) return;
+                        setVoiceLogs((prev) => [...prev.slice(-24), { id: `off-${Date.now()}`, speaker: "You", text: txt }]);
+                        setVoicePrompt("");
+                        void extractVoiceFindings({ transcript: txt });
+                      }}
+                      className="min-h-10 border border-ink bg-ink px-3 text-xs font-medium text-paper disabled:opacity-40"
+                    >
+                      Parse JSON
+                    </button>
+                  </div>
+                )}
 
                 {voiceActive && (
                   <div className="flex gap-2">
@@ -1116,14 +1223,18 @@ export function FieldAIPanel({
                 />
                 <button
                   type="submit"
-                  disabled={!online || chatLoading || !chatInput.trim()}
+                  disabled={chatLoading || !chatInput.trim()}
                   className="inline-flex min-h-11 items-center gap-1.5 bg-ink px-4 text-xs font-medium text-paper disabled:opacity-40"
                 >
                   <Send className="size-3.5" aria-hidden />
-                  <span>Send</span>
+                  <span>{online && chatModel !== "edge-local" ? "Send" : "Run Edge"}</span>
                 </button>
               </form>
             </div>
+          )}
+
+          {tab === "edge" && (
+            <OfflineEdgeDesk job={job} walk={walk} fix={fix} online={online} />
           )}
         </div>
       </div>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { jsPDF } from "jspdf";
-import { CheckCircle2, Eye, EyeOff, FileDown, Printer } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, FileDown, Mail, Printer } from "lucide-react";
 import {
   feet,
   liveFindings,
@@ -11,11 +11,15 @@ import {
   type Job,
   type Walk,
 } from "@/field/model";
-import type { Packet } from "@/field/store";
+import { useField, type Packet } from "@/field/store";
 
 export interface ReportOptions {
   clientName: string;
   inspectorName: string;
+  companyName?: string;
+  companyContact?: string;
+  licenseId?: string;
+  disclaimer?: string;
   summaryNotes: string;
   includePhotos: boolean;
   includeChain: boolean;
@@ -105,7 +109,11 @@ export function generateInspectionPdf(input: {
   doc.setFont("courier", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor("#d5dac6");
-  doc.text("FIELDWRIGHT · AUCTUM ATLAS DESK", margin + 12, y + 18);
+  doc.text(
+    `${(options.companyName || "FIELDWRIGHT · AUCTUM ATLAS DESK").toUpperCase()}`,
+    margin + 12,
+    y + 18,
+  );
   doc.setFont("times", "bold");
   doc.setFontSize(17);
   doc.setTextColor("#f1f2ea");
@@ -146,13 +154,17 @@ export function generateInspectionPdf(input: {
   doc.setFontSize(8.8);
   doc.setTextColor("#2a3a32");
   doc.text(`${job.place} · ${job.roofClass}`, margin + 10, y + 43);
-  doc.text(`Inspector: ${options.inspectorName.trim() || "Fieldwright Survey Unit"}`, colMid + 10, y + 43);
+  doc.text(
+    `Inspector: ${options.inspectorName.trim() || "Fieldwright Survey Unit"}${options.licenseId ? ` (${options.licenseId})` : ""}`,
+    colMid + 10,
+    y + 43,
+  );
 
   doc.setFont("courier", "normal");
   doc.setFontSize(8);
   doc.setTextColor("#526055");
   doc.text(`GNSS: ${lat.toFixed(5)}, ${lon.toFixed(5)} (${fix.mode.toUpperCase()})`, margin + 10, y + 58);
-  doc.text(`Generated: ${formatShortDate()}`, colMid + 10, y + 58);
+  doc.text(options.companyContact || `Generated: ${formatShortDate()}`, colMid + 10, y + 58);
   y += 92;
 
   // Executive Summary
@@ -430,9 +442,12 @@ export function AtlasPdfReportPanel({
   wasteOverride: number | null;
   defaultInspector: string;
 }) {
+  const field = useField();
+  const profile = field.userCompanyProfile;
   const [clientName, setClientName] = useState("");
-  const [inspectorName, setInspectorName] = useState(defaultInspector);
+  const [inspectorName, setInspectorName] = useState(profile.inspectorName || defaultInspector);
   const [summaryNotes, setSummaryNotes] = useState(walk.fieldNotes ?? "");
+  const [recipientEmail, setRecipientEmail] = useState(profile.companyEmail || profile.replyToEmail || "desk@auctum.atlas");
   const [includePhotos, setIncludePhotos] = useState(true);
   const [includeChain, setIncludeChain] = useState(true);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -459,12 +474,40 @@ export function AtlasPdfReportPanel({
       options: {
         clientName,
         inspectorName,
+        companyName: profile.companyName,
+        companyContact: `${profile.companyPhone}${profile.companyEmail ? ` · ${profile.companyEmail}` : ""}`,
+        licenseId: profile.licenseId,
+        disclaimer: profile.reportDisclaimer,
         summaryNotes,
         includePhotos,
         includeChain,
       },
     });
     setDownloadedMsg(`Saved ${job.code.toLowerCase()}-inspection-report.pdf to your device.`);
+  };
+
+  const handleEmailReport = async () => {
+    if (!recipientEmail.trim() || !recipientEmail.includes("@")) {
+      setDownloadedMsg("Enter a valid recipient email address to queue or send report.");
+      return;
+    }
+    const created = await field.queueEmail({
+      to: recipientEmail.trim(),
+      cc: profile.replyToEmail,
+      subject: `${job.code} · Inspection Summary Report (${job.address})`,
+      body: `${execText}\n\nPrepared by: ${inspectorName} (${profile.companyName}${profile.licenseId ? `, Cert ${profile.licenseId}` : ""})\nEstimated Material Allowance: ${money(estMaterial)}\nAttached Photos: ${photos.length}\n\n${profile.reportDisclaimer}`,
+      jobCode: job.code,
+      attachmentKind: "pdf-summary",
+      attachmentNames: [
+        `${job.code.toLowerCase()}-inspection-report.pdf`,
+        ...photos.map((p) => p.filename),
+      ],
+    });
+    setDownloadedMsg(
+      created.status === "queued"
+        ? `Offline: Report email queued for ${created.to} and will auto-send when signal returns.`
+        : created.dispatchDetail || `Dispatched report summary email for ${created.to}.`,
+    );
   };
 
   return (
@@ -568,6 +611,24 @@ export function AtlasPdfReportPanel({
           )}
         </div>
 
+        <div className="mt-3 grid gap-2 border-t border-line pt-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+          <input
+            type="email"
+            value={recipientEmail}
+            onChange={(e) => setRecipientEmail(e.target.value)}
+            placeholder="Client / carrier email (queues offline till online)"
+            className="min-h-10 w-full border border-line-strong bg-paper px-3 text-xs text-ink"
+          />
+          <button
+            type="button"
+            onClick={() => void handleEmailReport()}
+            className="inline-flex min-h-10 items-center justify-center gap-1.5 border border-ink bg-paper px-3.5 text-xs font-medium text-ink"
+          >
+            <Mail className="size-3.5" aria-hidden />
+            <span>{field.online ? "Email Report Now" : "Queue Report Email Offline"}</span>
+          </button>
+        </div>
+
         {downloadedMsg && (
           <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-verified">
             <CheckCircle2 className="size-3.5" aria-hidden />
@@ -583,7 +644,7 @@ export function AtlasPdfReportPanel({
           <div className="print-avoid-break flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#17231d] pb-4">
             <div>
               <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#8c2f22]">
-                Fieldwright · Auctum Atlas Desk
+                {profile.companyName || "Fieldwright · Auctum Atlas Desk"}
               </p>
               <h4 className="wordmark mt-1 text-2xl text-[#17231d]">
                 Client Roof &amp; Structure Inspection Summary
@@ -612,7 +673,10 @@ export function AtlasPdfReportPanel({
             </div>
             <div>
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#526055]">Inspecting Unit</p>
-              <p className="mt-0.5 text-sm font-semibold">{inspectorName.trim() || "Fieldwright Survey Unit"}</p>
+              <p className="mt-0.5 text-sm font-semibold">
+                {inspectorName.trim() || "Fieldwright Survey Unit"}
+                {profile.licenseId ? ` · ${profile.licenseId}` : ""}
+              </p>
               <p className="mt-0.5 text-[#526055]">
                 {job.roofClass} · {walk.ocrConfirmed ? job.truthLabel : `${job.misread} (unconfirmed)`}
               </p>

@@ -67,7 +67,122 @@ async function startServer() {
   app.use(express.json({ limit: "12mb" }));
 
   app.get("/api/health", (_req: Request, res: Response) => {
-    res.json({ ok: true, hasGeminiKey: Boolean(getApiKey()) });
+    const hasMapsKey = Boolean(
+      process.env.GOOGLE_MAPS_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_API_KEY?.trim(),
+    );
+    const hasEmailWebhook = Boolean(process.env.EMAIL_WEBHOOK_URL?.trim());
+    res.json({
+      ok: true,
+      hasGeminiKey: Boolean(getApiKey()),
+      hasMapsKey,
+      hasEmailWebhook,
+    });
+  });
+
+  app.post("/api/email/dispatch", async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      to?: string;
+      cc?: string;
+      subject?: string;
+      body?: string;
+      jobCode?: string;
+      attachmentNames?: string[];
+      fromName?: string;
+      fromEmail?: string;
+      companyName?: string;
+    };
+
+    const to = typeof body.to === "string" ? body.to.trim().slice(0, 200) : "";
+    if (!to || !to.includes("@")) {
+      res.status(400).json({ error: "A valid recipient email address is required." });
+      return;
+    }
+
+    const cc = typeof body.cc === "string" ? body.cc.trim().slice(0, 200) : "";
+    const subject = (typeof body.subject === "string" && body.subject.trim()
+      ? body.subject.trim()
+      : "Fieldwright Inspection Dispatch").slice(0, 240);
+    const textBody = (typeof body.body === "string" ? body.body : "").slice(0, 24000);
+    const jobCode = (typeof body.jobCode === "string" ? body.jobCode.trim() : "FW-SITE").slice(0, 32);
+    const fromName = (typeof body.fromName === "string" && body.fromName.trim()
+      ? body.fromName.trim()
+      : "Fieldwright Spatial Instrument").slice(0, 120);
+    const fromEmail = (typeof body.fromEmail === "string" && body.fromEmail.includes("@")
+      ? body.fromEmail.trim()
+      : "dispatch@auctum.atlas").slice(0, 160);
+    const companyName = (typeof body.companyName === "string" ? body.companyName.trim() : "Auctum Fieldwright").slice(0, 120);
+    const attachments = Array.isArray(body.attachmentNames)
+      ? body.attachmentNames.filter((a): a is string => typeof a === "string").slice(0, 16)
+      : [];
+
+    const sanitizeHeader = (val: string) => val.replace(/[\r\n]+/g, " ").trim();
+    const safeDate = new Date().toUTCString();
+    const headerLines = [
+      `From: "${sanitizeHeader(fromName).replace(/"/g, "'")}" <${sanitizeHeader(fromEmail)}>`,
+      `To: ${sanitizeHeader(to)}`,
+      ...(cc ? [`Cc: ${sanitizeHeader(cc)}`] : []),
+      `Subject: ${sanitizeHeader(subject)}`,
+      `Date: ${safeDate}`,
+      `X-Fieldwright-Job: ${sanitizeHeader(jobCode)}`,
+      `X-Fieldwright-Company: ${sanitizeHeader(companyName)}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-Transfer-Encoding: 8bit",
+    ];
+    const attachmentFooter =
+      attachments.length > 0
+        ? `\n\n--- Referenced Local Deliverables (${attachments.length}) ---\n${attachments.map((n) => `- ${n}`).join("\n")}`
+        : "";
+    const emlContent = `${headerLines.join("\r\n")}\r\n\r\n${textBody}${attachmentFooter}\r\n`;
+
+    const webhookUrl = process.env.EMAIL_WEBHOOK_URL?.trim();
+    if (webhookUrl) {
+      try {
+        const relayResp = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to,
+            cc,
+            subject,
+            body: `${textBody}${attachmentFooter}`,
+            jobCode,
+            fromName,
+            fromEmail,
+            companyName,
+            attachmentNames: attachments,
+            emlContent,
+            dispatchedAt: new Date().toISOString(),
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!relayResp.ok) {
+          res.status(502).json({
+            error: `Email webhook returned HTTP ${relayResp.status}. Email saved as .eml handoff.`,
+            emlContent,
+          });
+          return;
+        }
+        res.json({
+          status: "dispatched",
+          detail: `Dispatched to ${to} via configured server email relay.`,
+          emlContent,
+        });
+        return;
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : "Email webhook delivery failed.",
+          emlContent,
+        });
+        return;
+      }
+    }
+
+    res.json({
+      status: "prepared_eml",
+      detail: `Server email relay queued/packaged as RFC-2822 .eml (${attachments.length} attachment ref${attachments.length === 1 ? "" : "s"}).`,
+      emlContent,
+    });
   });
 
   app.post("/api/chat", async (req: Request, res: Response) => {
@@ -730,6 +845,242 @@ async function startServer() {
     } catch {
       res.status(204).end();
     }
+  });
+
+  app.get("/api/research/scan", async (req: Request, res: Response) => {
+    const rawQ = String(req.query.q ?? "").trim();
+    const query = (rawQ || "UAV roof inspection photogrammetry thermal 3D Gaussian Splatting").slice(0, 180);
+    const topic = String(req.query.topic ?? "all").trim();
+
+    type RadarItem = {
+      id: string;
+      source: "OpenAlex" | "Semantic Scholar" | "PubMed" | "Hugging Face";
+      title: string;
+      subtitle: string;
+      year: string;
+      metric: string;
+      url: string;
+      snippet: string;
+    };
+
+    const results: RadarItem[] = [];
+    const warnings: string[] = [];
+
+    const want = (s: string) => topic === "all" || topic === s;
+
+    const tasks: Promise<void>[] = [];
+
+    if (want("openalex")) {
+      tasks.push(
+        (async () => {
+          let gotOpenAlex = false;
+          try {
+            const url = `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=4&sort=cited_by_count:desc&mailto=desk@fieldwright.app`;
+            const resp = await fetch(url, { headers: { "User-Agent": "FieldwrightResearchRadar/1.0 (mailto:desk@fieldwright.app)" }, signal: AbortSignal.timeout(5500) });
+            if (resp.ok) {
+              const data = (await resp.json()) as {
+                results?: Array<{
+                  id?: string;
+                  title?: string;
+                  publication_year?: number;
+                  cited_by_count?: number;
+                  doi?: string;
+                  primary_location?: { source?: { display_name?: string } };
+                }>;
+              };
+              for (const w of data.results ?? []) {
+                if (!w.title) continue;
+                gotOpenAlex = true;
+                const venue = w.primary_location?.source?.display_name || "Indexed Journal / Wiley / IEEE";
+                results.push({
+                  id: `oa-${w.id ?? Math.random()}`,
+                  source: "OpenAlex",
+                  title: w.title,
+                  subtitle: venue,
+                  year: w.publication_year ? String(w.publication_year) : "n.d.",
+                  metric: `${w.cited_by_count ?? 0} citations`,
+                  url: w.doi || w.id || "https://openalex.org",
+                  snippet: "Peer-reviewed scholarly index covering Wiley, IEEE, MDPI & Springer structural photogrammetry.",
+                });
+              }
+            }
+          } catch {
+            // fall through to Crossref polite pool
+          }
+
+          if (!gotOpenAlex) {
+            try {
+              const crUrl = `https://api.crossref.org/works?query=${encodeURIComponent(query)}&rows=4&select=DOI,title,container-title,is-referenced-by-count,published&mailto=desk@fieldwright.app`;
+              const crResp = await fetch(crUrl, { headers: { "User-Agent": "FieldwrightResearchRadar/1.0 (mailto:desk@fieldwright.app)" }, signal: AbortSignal.timeout(5500) });
+              if (!crResp.ok) throw new Error(`Scholarly index HTTP ${crResp.status}`);
+              const crJson = (await crResp.json()) as {
+                message?: {
+                  items?: Array<{
+                    DOI?: string;
+                    title?: string[];
+                    "container-title"?: string[];
+                    "is-referenced-by-count"?: number;
+                    published?: { "date-parts"?: number[][] };
+                  }>;
+                };
+              };
+              for (const item of crJson.message?.items ?? []) {
+                const title = item.title?.[0];
+                if (!title) continue;
+                const yr = item.published?.["date-parts"]?.[0]?.[0];
+                results.push({
+                  id: `cr-${item.DOI ?? Math.random()}`,
+                  source: "OpenAlex",
+                  title,
+                  subtitle: item["container-title"]?.[0] || "Crossref · Wiley / IEEE / Elsevier",
+                  year: yr ? String(yr) : "n.d.",
+                  metric: `${item["is-referenced-by-count"] ?? 0} citations`,
+                  url: item.DOI ? `https://doi.org/${item.DOI}` : "https://search.crossref.org",
+                  snippet: "Live peer-reviewed scholarly record indexed across Wiley, IEEE, MDPI, and Springer via Crossref DOI.",
+                });
+              }
+            } catch (err) {
+              warnings.push(err instanceof Error ? err.message : "Scholarly registry rate-limited");
+            }
+          }
+        })(),
+      );
+    }
+
+    if (want("semanticscholar")) {
+      tasks.push(
+        (async () => {
+          try {
+            const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=4&fields=title,year,citationCount,url,venue,abstract`;
+            const resp = await fetch(url, { headers: { "User-Agent": "FieldwrightResearchRadar/1.0" }, signal: AbortSignal.timeout(5500) });
+            if (!resp.ok) {
+              if (resp.status === 429) return; // quietly defer to OpenAlex/Crossref/PubMed when shared IP is throttled
+              throw new Error(`Semantic Scholar HTTP ${resp.status}`);
+            }
+            const data = (await resp.json()) as {
+              data?: Array<{
+                paperId?: string;
+                title?: string;
+                year?: number;
+                citationCount?: number;
+                url?: string;
+                venue?: string;
+                abstract?: string;
+              }>;
+            };
+            for (const p of data.data ?? []) {
+              if (!p.title) continue;
+              results.push({
+                id: `s2-${p.paperId ?? Math.random()}`,
+                source: "Semantic Scholar",
+                title: p.title,
+                subtitle: p.venue || "Semantic Scholar Graph",
+                year: p.year ? String(p.year) : "n.d.",
+                metric: `${p.citationCount ?? 0} citations`,
+                url: p.url || "https://www.semanticscholar.org/",
+                snippet: (p.abstract || "AI & computer vision research abstract indexed in Semantic Scholar.").slice(0, 180),
+              });
+            }
+          } catch (err) {
+            warnings.push(err instanceof Error ? err.message : "Semantic Scholar rate-limited or offline");
+          }
+        })(),
+      );
+    }
+
+    if (want("pubmed")) {
+      tasks.push(
+        (async () => {
+          try {
+            const words = query.split(/\s+/).filter((w) => w.length > 2).slice(0, 3);
+            const pmQ = /heat|wbgt|fall|ergonomic|safety/i.test(query)
+              ? words.join(" ")
+              : `${words[0] || "roof"} AND (inspection OR thermal OR safety OR ergonomics)`;
+            const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&retmode=json&retmax=3&term=${encodeURIComponent(pmQ)}`;
+            const sResp = await fetch(searchUrl, { signal: AbortSignal.timeout(5500) });
+            if (!sResp.ok) throw new Error(`PubMed HTTP ${sResp.status}`);
+            const sJson = (await sResp.json()) as { esearchresult?: { idlist?: string[] } };
+            const ids = sJson.esearchresult?.idlist ?? [];
+            if (ids.length === 0) return;
+
+            const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&retmode=json&id=${ids.join(",")}`;
+            const sumResp = await fetch(sumUrl, { signal: AbortSignal.timeout(5500) });
+            if (!sumResp.ok) return;
+            const sumJson = (await sumResp.json()) as {
+              result?: Record<string, { uid?: string; title?: string; fulljournalname?: string; pubdate?: string }>;
+            };
+            for (const id of ids) {
+              const item = sumJson.result?.[id];
+              if (!item?.title) continue;
+              results.push({
+                id: `pm-${id}`,
+                source: "PubMed",
+                title: item.title,
+                subtitle: item.fulljournalname || "NCBI PubMed / NIOSH",
+                year: (item.pubdate || "").slice(0, 4) || "n.d.",
+                metric: `PMID ${id}`,
+                url: `https://pubmed.ncbi.nlm.nih.gov/${id}/`,
+                snippet: "Biomedical & occupational safety study covering WBGT heat strain, steep-slope ergonomics, and fall prevention.",
+              });
+            }
+          } catch (err) {
+            warnings.push(err instanceof Error ? err.message : "PubMed unreachable");
+          }
+        })(),
+      );
+    }
+
+    if (want("huggingface")) {
+      tasks.push(
+        (async () => {
+          try {
+            const matchedKey = query.match(/(depth-anything[\w-]*|whisper[\w-]*|detr|yolo|sam2?|gemma|clip|onnx)/i)?.[0];
+            const hfQ = matchedKey || "depth-anything-small";
+            const url = `https://huggingface.co/api/models?search=${encodeURIComponent(hfQ)}&limit=4&sort=downloads&direction=-1`;
+            const resp = await fetch(url, { signal: AbortSignal.timeout(5500) });
+            if (!resp.ok) throw new Error(`Hugging Face HTTP ${resp.status}`);
+            const data = (await resp.json()) as Array<{
+              id?: string;
+              pipeline_tag?: string;
+              downloads?: number;
+              likes?: number;
+              lastModified?: string;
+            }>;
+            for (const m of data) {
+              if (!m.id) continue;
+              results.push({
+                id: `hf-${m.id}`,
+                source: "Hugging Face",
+                title: m.id,
+                subtitle: m.pipeline_tag || "Transformers.js / ONNX / LiteRT",
+                year: (m.lastModified || "").slice(0, 4) || "2026",
+                metric: `${(m.downloads ?? 0).toLocaleString()} downloads`,
+                url: `https://huggingface.co/${m.id}`,
+                snippet: `Open model weights (${m.likes ?? 0} likes) suitable for WebGPU, ONNX Runtime Web, or local edge quantization.`,
+              });
+            }
+          } catch (err) {
+            warnings.push(err instanceof Error ? err.message : "Hugging Face Hub unreachable");
+          }
+        })(),
+      );
+    }
+
+    await Promise.all(tasks);
+
+    res.json({
+      query,
+      scannedAt: new Date().toISOString(),
+      results,
+      warnings,
+      externalPortals: [
+        { name: "Consensus", url: `https://consensus.app/results/?q=${encodeURIComponent(query)}` },
+        { name: "SciSpace", url: `https://scispace.com/search?q=${encodeURIComponent(query)}` },
+        { name: "Wiley Scholar Gateway", url: `https://onlinelibrary.wiley.com/action/doSearch?AllField=${encodeURIComponent(query)}` },
+        { name: "Roboflow Universe", url: `https://universe.roboflow.com/search?q=${encodeURIComponent("roof hail thermal damage")}` },
+        { name: "XDA Local AI & Android NPU", url: `https://www.xda-developers.com/?s=${encodeURIComponent("Snapdragon NPU local AI")}` },
+      ],
+    });
   });
 
   app.get("/api/download/apk", async (_req: Request, res: Response) => {

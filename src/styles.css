@@ -126,6 +126,71 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+@keyframes vaultVerifyRipple {
+  0% {
+    box-shadow: 0 0 0 0 rgb(39 105 59 / 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgb(39 105 59 / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(39 105 59 / 0);
+  }
+}
+
+@keyframes vaultCheckDraw {
+  from {
+    stroke-dashoffset: 48;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes vaultStepSlide {
+  from {
+    opacity: 0.45;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vaultTamperShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-4px);
+  }
+  40%,
+  80% {
+    transform: translateX(4px);
+  }
+}
+
+.vault-verify-success {
+  animation: vaultVerifyRipple 900ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.vault-check-stroke {
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: vaultCheckDraw 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vault-step-active {
+  animation: vaultStepSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vault-tamper-shake {
+  animation: vaultTamperShake 420ms ease-in-out 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

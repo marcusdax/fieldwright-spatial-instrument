@@ -22,7 +22,14 @@ import {
   where,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
-import type { Fix, Job, SitePhoto } from "@/field/model";
+import type {
+  Fix,
+  FormSubmission,
+  FormTemplate,
+  Job,
+  SitePhoto,
+  UserCompanyProfile,
+} from "@/field/model";
 import type { Packet } from "@/field/store";
 
 const app = initializeApp(firebaseConfig);
@@ -346,4 +353,211 @@ export async function loadCloudLedgerSummary(user: User): Promise<{
     parcelCount,
     packets,
   };
+}
+
+export async function syncUserCompanyProfileToFirestore(
+  user: User,
+  profile: UserCompanyProfile,
+): Promise<void> {
+  if (!user.emailVerified) return;
+  await ensureUserProfile(user);
+  const uid = sanitizeId(user.uid, "inspector", 128);
+  const path = `users/${uid}/settings/profile`;
+  const ref = doc(db, "users", uid, "settings", "profile");
+
+  const payload = {
+    inspectorName: profile.inspectorName.trim().slice(0, 120),
+    inspectorTitle: profile.inspectorTitle.trim().slice(0, 120),
+    licenseId: profile.licenseId.trim().slice(0, 80),
+    inspectorPhone: profile.inspectorPhone.trim().slice(0, 40),
+    replyToEmail: profile.replyToEmail.trim().slice(0, 180),
+    companyName: profile.companyName.trim().slice(0, 120),
+    companyAddress: profile.companyAddress.trim().slice(0, 200),
+    companyPhone: profile.companyPhone.trim().slice(0, 40),
+    companyEmail: profile.companyEmail.trim().slice(0, 180),
+    companyWebsite: profile.companyWebsite.trim().slice(0, 180),
+    reportDisclaimer: profile.reportDisclaimer.trim().slice(0, 600),
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: "profile",
+        ownerId: uid,
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadUserCompanyProfileFromFirestore(
+  user: User,
+): Promise<Partial<UserCompanyProfile> | null> {
+  if (!user.emailVerified) return null;
+  const uid = sanitizeId(user.uid, "inspector", 128);
+  const path = `users/${uid}/settings/profile`;
+  const ref = doc(db, "users", uid, "settings", "profile");
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      inspectorName: String(d.inspectorName ?? ""),
+      inspectorTitle: String(d.inspectorTitle ?? ""),
+      licenseId: String(d.licenseId ?? ""),
+      inspectorPhone: String(d.inspectorPhone ?? ""),
+      replyToEmail: String(d.replyToEmail ?? ""),
+      companyName: String(d.companyName ?? ""),
+      companyAddress: String(d.companyAddress ?? ""),
+      companyPhone: String(d.companyPhone ?? ""),
+      companyEmail: String(d.companyEmail ?? ""),
+      companyWebsite: String(d.companyWebsite ?? ""),
+      reportDisclaimer: String(d.reportDisclaimer ?? ""),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function syncFormTemplateToFirestore(
+  user: User,
+  template: FormTemplate,
+): Promise<void> {
+  if (!user.emailVerified) return;
+  await ensureUserProfile(user);
+  const uid = sanitizeId(user.uid, "inspector", 128);
+  const templateId = sanitizeId(template.id, "tpl-atlas", 64);
+  const path = `users/${uid}/formTemplates/${templateId}`;
+  const ref = doc(db, "users", uid, "formTemplates", templateId);
+
+  const fieldsJson = JSON.stringify(template.fields).slice(0, 19900);
+  const shared = {
+    code: clampStr(template.code, "ATLAS-FORM", 40),
+    title: clampStr(template.title, "Untitled Template", 140),
+    category: clampStr(template.category, "Field Inspection", 80),
+    description: template.description.trim().slice(0, 400),
+    version: Math.max(1, Math.min(10000, Math.round(template.version) || 1)),
+    transferredToField: Boolean(template.transferredToField),
+    pairedDeviceTag: template.pairedDeviceTag.trim().slice(0, 80),
+    includeSurveyImages: Boolean(template.includeSurveyImages),
+    fieldsJson,
+  };
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: templateId,
+        ownerId: uid,
+        source: template.source,
+        ...shared,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        ...shared,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadFormTemplatesFromFirestore(user: User): Promise<FormTemplate[]> {
+  if (!user.emailVerified) return [];
+  const uid = sanitizeId(user.uid, "inspector", 128);
+  const path = `users/${uid}/formTemplates`;
+  try {
+    const q = query(
+      collection(db, "users", uid, "formTemplates"),
+      where("ownerId", "==", uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      let parsedFields: FormTemplate["fields"] = [];
+      try {
+        const raw = JSON.parse(String(data.fieldsJson ?? "[]"));
+        if (Array.isArray(raw)) parsedFields = raw;
+      } catch {
+        parsedFields = [];
+      }
+      return {
+        id: String(data.id ?? d.id),
+        code: String(data.code ?? "ATLAS"),
+        title: String(data.title ?? "Form Template"),
+        category: String(data.category ?? "Field Inspection"),
+        description: String(data.description ?? ""),
+        source: data.source === "fieldwright" ? "fieldwright" : "auctum.atlas",
+        version: Number(data.version ?? 1),
+        updatedAt: new Date().toISOString(),
+        transferredToField: Boolean(data.transferredToField),
+        pairedDeviceTag: String(data.pairedDeviceTag ?? "FIELDWRIGHT-HANDSET-01"),
+        includeSurveyImages: Boolean(data.includeSurveyImages),
+        fields: parsedFields,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function syncFormSubmissionToFirestore(
+  user: User,
+  submission: FormSubmission,
+): Promise<void> {
+  if (!user.emailVerified) return;
+  await ensureUserProfile(user);
+  const uid = sanitizeId(user.uid, "inspector", 128);
+  const subId = sanitizeId(submission.id, `sub-${Date.now()}`, 64);
+  const path = `users/${uid}/formSubmissions/${subId}`;
+  const ref = doc(db, "users", uid, "formSubmissions", subId);
+  const valuesJson = JSON.stringify(submission.values).slice(0, 19900);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        id: subId,
+        ownerId: uid,
+        templateId: sanitizeId(submission.templateId, "tpl", 64),
+        templateTitle: clampStr(submission.templateTitle, "Form Submission", 140),
+        jobId: sanitizeId(submission.jobId, "job", 64),
+        jobCode: clampStr(submission.jobCode, "FW-SITE", 32),
+        submittedAt: clampStr(submission.submittedAt, new Date().toISOString(), 40),
+        inspectorName: submission.inspectorName.trim().slice(0, 120),
+        companyName: submission.companyName.trim().slice(0, 120),
+        valuesJson,
+        photoCount: Math.max(0, Math.min(100, submission.attachedPhotoIds.length)),
+        status: submission.status === "submitted" ? "submitted" : "draft",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        submittedAt: clampStr(submission.submittedAt, new Date().toISOString(), 40),
+        inspectorName: submission.inspectorName.trim().slice(0, 120),
+        companyName: submission.companyName.trim().slice(0, 120),
+        valuesJson,
+        photoCount: Math.max(0, Math.min(100, submission.attachedPhotoIds.length)),
+        status: submission.status === "submitted" ? "submitted" : "draft",
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
