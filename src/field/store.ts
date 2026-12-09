@@ -1,14 +1,22 @@
 import { create } from "zustand";
 import { appendRecord, merkleRoot, type EvidenceRecord } from "@/field/chain";
 import {
+  allJobs,
+  buildCustomJob,
   emptyWalk,
   jobById,
   JOBS,
   takeoff,
+  type CaptureThumb,
   type DelegateId,
   type Fix,
   type HeadId,
+  type Job,
+  type OutboxItem,
+  type SitePhoto,
+  type StageViewMode,
   type ViewId,
+  type VoiceFinding,
   type Walk,
 } from "@/field/model";
 
@@ -35,20 +43,26 @@ export type Packet = {
 
 type Persisted = {
   online: boolean;
+  sunlight: boolean;
   view: ViewId;
   activeJobId: string;
+  customJobs: Job[];
   consented: string[];
   walks: Record<string, Walk>;
   fixes: Record<string, Fix>;
   packets: Packet[];
+  outbox: OutboxItem[];
   head: HeadId;
   delegate: DelegateId;
   stride: 1 | 2 | 4;
   plan: boolean;
+  stageMode: StageViewMode;
   selectedPlane: string | null;
+  unitCostPerSquare: number;
+  wasteOverride: number | null;
 };
 
-const KEY = "fieldwright-spatial-v1";
+const KEY = "fieldwright-spatial-v2";
 
 function seedWalks(): Record<string, Walk> {
   return Object.fromEntries(JOBS.map((job) => [job.id, emptyWalk()]));
@@ -59,18 +73,24 @@ function seedFixes(): Record<string, Fix> {
 }
 
 const initial: Persisted = {
-  online: true,
+  online: typeof navigator !== "undefined" ? navigator.onLine : true,
+  sunlight: false,
   view: "ground",
   activeJobId: JOBS[0]!.id,
+  customJobs: [],
   consented: [],
   walks: seedWalks(),
   fixes: seedFixes(),
   packets: [],
+  outbox: [],
   head: "structnet",
   delegate: "nnapi",
   stride: 2,
   plan: false,
+  stageMode: "iso",
   selectedPlane: "n",
+  unitCostPerSquare: 145,
+  wasteOverride: null,
 };
 
 type FieldState = Persisted & {
@@ -82,46 +102,98 @@ type FieldState = Persisted & {
   setView: (view: ViewId) => void;
   setJob: (id: string) => void;
   setOnline: (online: boolean) => void;
+  setSunlight: (sunlight: boolean) => void;
+  createParcel: (input: {
+    address: string;
+    roofArchetype: "hip" | "gable" | "deck";
+    pitchRise: number;
+    storyFt: number;
+    mapX: number;
+    mapY: number;
+    lat?: number;
+    lon?: number;
+  }) => string;
   grantConsent: () => void;
   addFrame: () => void;
+  addCapture: (thumb: CaptureThumb) => void;
+  addPhoto: (photo: SitePhoto) => void;
+  updatePhotoCaption: (photoId: string, caption: string) => void;
+  removePhoto: (photoId: string) => void;
+  appendPhotoToSealedPacket: (photo: SitePhoto) => Promise<void>;
+  attachVoiceFindings: (findings: VoiceFinding[]) => void;
+  removeVoiceFinding: (findingId: string) => void;
   mergeTopology: () => void;
   confirmLabel: () => void;
   acceptScale: (feet: number) => void;
   setPlumb: (deg: number) => void;
+  lockClinometerPitch: (deg: number | null, bearingDeg?: number | null) => void;
+  setFieldNotes: (notes: string) => void;
   addSam: (planeId: string, u: number, v: number) => void;
   setHead: (head: HeadId) => void;
   setDelegate: (delegate: DelegateId) => void;
   setStride: (stride: 1 | 2 | 4) => void;
   setPlan: (plan: boolean) => void;
+  setStageMode: (mode: StageViewMode) => void;
   setSelected: (id: string) => void;
   setFix: (fix: Fix) => void;
+  setUnitCost: (cost: number) => void;
+  setWasteOverride: (waste: number | null) => void;
   seal: () => Promise<void>;
   fileAtlas: (packetId: string) => void;
+  flushOutbox: () => void;
   setVerifyNote: (note: string) => void;
   resetBook: () => void;
 };
+
+function applySunlightClass(sunlight: boolean) {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("sunlight", sunlight);
+}
 
 function persist(state: FieldState) {
   if (typeof window === "undefined") return;
   const data: Persisted = {
     online: state.online,
+    sunlight: state.sunlight,
     view: state.view,
     activeJobId: state.activeJobId,
+    customJobs: state.customJobs,
     consented: state.consented,
     walks: state.walks,
     fixes: state.fixes,
     packets: state.packets,
+    outbox: state.outbox,
     head: state.head,
     delegate: state.delegate,
     stride: state.stride,
     plan: state.plan,
+    stageMode: state.stageMode,
     selectedPlane: state.selectedPlane,
+    unitCostPerSquare: state.unitCostPerSquare,
+    wasteOverride: state.wasteOverride,
   };
-  window.localStorage.setItem(KEY, JSON.stringify(data));
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(data));
+  } catch {
+    // Trim capture thumbnails if localStorage quota is tight on mobile
+    const trimmedWalks: Record<string, Walk> = {};
+    for (const [k, w] of Object.entries(state.walks)) {
+      trimmedWalks[k] = {
+        ...w,
+        captures: (w.captures ?? []).slice(-2),
+        photos: (w.photos ?? []).slice(-4),
+      };
+    }
+    try {
+      window.localStorage.setItem(KEY, JSON.stringify({ ...data, walks: trimmedWalks }));
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }
 }
 
 function walkOf(state: Persisted, id = state.activeJobId): Walk {
-  return state.walks[id] ?? emptyWalk();
+  return { ...emptyWalk(), ...(state.walks[id] ?? {}) };
 }
 
 export const useField = create<FieldState>((set, get) => ({
@@ -133,17 +205,29 @@ export const useField = create<FieldState>((set, get) => ({
   hydrate: () => {
     if (typeof window === "undefined" || get().hydrated) return;
     try {
-      const raw = window.localStorage.getItem(KEY);
+      const raw = window.localStorage.getItem(KEY) ?? window.localStorage.getItem("fieldwright-spatial-v1");
       if (!raw) {
-        set({ hydrated: true });
+        set({ hydrated: true, online: navigator.onLine });
         return;
       }
       const saved = JSON.parse(raw) as Partial<Persisted>;
+      const sunlight = Boolean(saved.sunlight);
+      applySunlightClass(sunlight);
+      const customJobs = Array.isArray(saved.customJobs) ? saved.customJobs : [];
+      const seededWalks = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, emptyWalk()]));
+      const mergedWalks: Record<string, Walk> = { ...seededWalks };
+      for (const [k, v] of Object.entries(saved.walks ?? {})) {
+        mergedWalks[k] = { ...emptyWalk(), ...v };
+      }
+      const seededFixes = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, { mode: "none" as const }]));
       set({
         ...initial,
         ...saved,
-        walks: { ...seedWalks(), ...saved.walks },
-        fixes: { ...seedFixes(), ...saved.fixes },
+        customJobs,
+        walks: mergedWalks,
+        fixes: { ...seededFixes, ...saved.fixes },
+        outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
+        stageMode: saved.stageMode ?? (saved.plan ? "plan" : "iso"),
         hydrated: true,
       });
     } catch {
@@ -155,13 +239,45 @@ export const useField = create<FieldState>((set, get) => ({
     persist(get());
   },
   setJob: (id) => {
-    const job = jobById(id);
-    set({ activeJobId: id, selectedPlane: job.planes[0]?.id ?? null, view: "survey", sealError: "" });
+    const state = get();
+    const job = jobById(id, state.customJobs);
+    set({
+      activeJobId: id,
+      selectedPlane: job.planes[0]?.id ?? null,
+      view: "survey",
+      sealError: "",
+      wasteOverride: null,
+    });
     persist(get());
   },
   setOnline: (online) => {
     set({ online });
     persist(get());
+  },
+  setSunlight: (sunlight) => {
+    applySunlightClass(sunlight);
+    set({ sunlight });
+    persist(get());
+  },
+  createParcel: (input) => {
+    const state = get();
+    const job = buildCustomJob({ ...input, count: state.customJobs.length });
+    const fix: Fix =
+      input.lat != null && input.lon != null
+        ? { mode: "gnss", lat: input.lat, lon: input.lon, accuracyM: 6 }
+        : { mode: "manual" };
+    set({
+      customJobs: [job, ...state.customJobs],
+      walks: { ...state.walks, [job.id]: emptyWalk() },
+      fixes: { ...state.fixes, [job.id]: fix },
+      activeJobId: job.id,
+      selectedPlane: job.planes[0]?.id ?? null,
+      view: "survey",
+      sealError: "",
+      wasteOverride: null,
+    });
+    persist(get());
+    return job.id;
   },
   grantConsent: () => {
     const id = get().activeJobId;
@@ -171,7 +287,7 @@ export const useField = create<FieldState>((set, get) => ({
   },
   addFrame: () => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     if (!state.consented.includes(job.id)) return;
     const walk = walkOf(state);
     if (walk.frames >= job.frameTarget) return;
@@ -180,9 +296,174 @@ export const useField = create<FieldState>((set, get) => ({
     });
     persist(get());
   },
+  addCapture: (thumb) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (!state.consented.includes(job.id)) return;
+    const walk = walkOf(state);
+    const nextCaptures = [...(walk.captures ?? []), thumb].slice(-8);
+    const nextFrames = Math.min(job.frameTarget, walk.frames + 1);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          frames: nextFrames,
+          captures: nextCaptures,
+        },
+      },
+    });
+    persist(get());
+  },
+  addPhoto: (photo) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const nextPhotos = [...(walk.photos ?? []), photo].slice(-16);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  updatePhotoCaption: (photoId, caption) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const nextPhotos = (walk.photos ?? []).map((p) => (p.id === photoId ? { ...p, caption } : p));
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  removePhoto: (photoId) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (state.packets.some((p) => p.jobId === job.id)) return;
+    const walk = walkOf(state);
+    const nextPhotos = (walk.photos ?? []).filter((p) => p.id !== photoId);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  appendPhotoToSealedPacket: async (photo) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const existingPacket = state.packets.find((p) => p.jobId === job.id);
+    const walk = walkOf(state);
+    const nextPhotos = [...(walk.photos ?? []), photo].slice(-16);
+
+    if (!existingPacket) {
+      set({
+        walks: {
+          ...state.walks,
+          [job.id]: {
+            ...walk,
+            photos: nextPhotos,
+          },
+        },
+      });
+      persist(get());
+      return;
+    }
+
+    const lastRec = existingPacket.records[existingPacket.records.length - 1] ?? null;
+    const photoRec = await appendRecord(
+      lastRec,
+      "PHOTO",
+      {
+        photoId: photo.id,
+        seq: photo.seq,
+        source: photo.source,
+        filename: photo.filename,
+        sha256: photo.sha256,
+        lat: photo.lat ?? job.lat,
+        lon: photo.lon ?? job.lon,
+        pitchDeg: photo.pitchDeg ?? 0,
+        bearingDeg: photo.bearingDeg ?? 0,
+        caption: photo.caption || "",
+      },
+      photo.at,
+    );
+    const nextRecords = [...existingPacket.records, photoRec];
+    const nextMerkle = await merkleRoot(nextRecords.map((r) => r.hash));
+    const updatedPacket: Packet = {
+      ...existingPacket,
+      records: nextRecords,
+      merkle: nextMerkle,
+    };
+
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+      packets: state.packets.map((p) => (p.id === existingPacket.id ? updatedPacket : p)),
+    });
+    persist(get());
+  },
+  attachVoiceFindings: (findings) => {
+    if (findings.length === 0) return;
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const existing = walk.voiceFindings ?? [];
+    const seenKeys = new Set(existing.map((f) => `${f.planeId}:${f.label.toLowerCase()}`));
+    const fresh = findings.filter((f) => !seenKeys.has(`${f.planeId}:${f.label.toLowerCase()}`));
+    if (fresh.length === 0) return;
+    const next = [...existing, ...fresh].slice(-24);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          voiceFindings: next,
+        },
+      },
+    });
+    persist(get());
+  },
+  removeVoiceFinding: (findingId) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (state.packets.some((p) => p.jobId === job.id)) return;
+    const walk = walkOf(state);
+    const next = (walk.voiceFindings ?? []).filter((f) => f.id !== findingId);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          voiceFindings: next,
+        },
+      },
+    });
+    persist(get());
+  },
   mergeTopology: () => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
     if (!job.needsMerge || walk.frames < 4) return;
     set({ walks: { ...state.walks, [job.id]: { ...walk, merged: true } }, selectedPlane: "e" });
@@ -190,29 +471,54 @@ export const useField = create<FieldState>((set, get) => ({
   },
   confirmLabel: () => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
     set({ walks: { ...state.walks, [job.id]: { ...walk, ocrConfirmed: true } } });
     persist(get());
   },
-  acceptScale: (feet) => {
+  acceptScale: (feetVal) => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
-    const scaleFt = Number.isFinite(feet) && feet > 2 && feet < 80 ? feet : job.storyFt;
+    const scaleFt = Number.isFinite(feetVal) && feetVal > 2 && feetVal < 80 ? feetVal : job.storyFt;
     set({ walks: { ...state.walks, [job.id]: { ...walk, scaleFt } } });
     persist(get());
   },
   setPlumb: (deg) => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
     set({ walks: { ...state.walks, [job.id]: { ...walk, plumb: deg } } });
     persist(get());
   },
+  lockClinometerPitch: (deg, bearingDeg = null) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          pitchMeasuredDeg: deg,
+          compassBearingDeg: bearingDeg ?? walk.compassBearingDeg ?? null,
+        },
+      },
+    });
+    persist(get());
+  },
+  setFieldNotes: (notes) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: { ...state.walks, [job.id]: { ...walk, fieldNotes: notes } },
+    });
+    persist(get());
+  },
   addSam: (planeId, u, v) => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
     const sam = [...walk.sam, { planeId, u, v }].slice(-8);
     set({ walks: { ...state.walks, [job.id]: { ...walk, sam } }, selectedPlane: planeId });
@@ -231,7 +537,11 @@ export const useField = create<FieldState>((set, get) => ({
     persist(get());
   },
   setPlan: (plan) => {
-    set({ plan });
+    set({ plan, stageMode: plan ? "plan" : "iso" });
+    persist(get());
+  },
+  setStageMode: (stageMode) => {
+    set({ stageMode, plan: stageMode === "plan" });
     persist(get());
   },
   setSelected: (id) => set({ selectedPlane: id }),
@@ -240,40 +550,104 @@ export const useField = create<FieldState>((set, get) => ({
     set({ fixes: { ...get().fixes, [id]: fix } });
     persist(get());
   },
+  setUnitCost: (unitCostPerSquare) => {
+    set({ unitCostPerSquare: Math.max(20, Math.min(2000, unitCostPerSquare)) });
+    persist(get());
+  },
+  setWasteOverride: (wasteOverride) => {
+    set({ wasteOverride });
+    persist(get());
+  },
   seal: async () => {
     const state = get();
-    const job = jobById(state.activeJobId);
+    const job = jobById(state.activeJobId, state.customJobs);
     if (state.packets.some((p) => p.jobId === job.id)) return;
     set({ sealing: true, sealError: "" });
     try {
       const walk = walkOf(state);
       const fix = state.fixes[job.id] ?? { mode: "none" as const };
-      const sheet = takeoff(job, walk);
+      const sheet = takeoff(job, walk, state.wasteOverride);
       const at = new Date().toISOString();
       const records: EvidenceRecord[] = [];
       let cursor: EvidenceRecord | null = null;
-      cursor = await appendRecord(cursor, "CONSENT", {
-        job: job.code,
-        scope: "roof geometry, surface condition, material label",
-        faces: false,
-      }, at);
+      cursor = await appendRecord(
+        cursor,
+        "CONSENT",
+        {
+          job: job.code,
+          scope: "roof geometry, surface condition, material label",
+          faces: false,
+        },
+        at,
+      );
       records.push(cursor);
-      cursor = await appendRecord(cursor, "CAPTURE", {
-        frames: walk.frames,
-        head: state.head,
-        delegate: state.delegate,
-        stride: state.stride,
-        plan: state.plan,
-      }, at);
+      cursor = await appendRecord(
+        cursor,
+        "CAPTURE",
+        {
+          frames: walk.frames,
+          captures: (walk.captures ?? []).length,
+          photos: (walk.photos ?? []).length,
+          head: state.head,
+          delegate: state.delegate,
+          stride: state.stride,
+          plan: state.plan,
+        },
+        at,
+      );
       records.push(cursor);
-      cursor = await appendRecord(cursor, "ATTEST", {
-        pitch: job.pitchLabel,
-        squares: Number(sheet.squares.toFixed(2)),
-        area: Math.round(sheet.areaSqFt),
-        scaleFt: walk.scaleFt ?? 0,
-        site: fix.mode,
-        plumbDeg: Number(walk.plumb.toFixed(2)),
-      }, at);
+      for (const photo of walk.photos ?? []) {
+        cursor = await appendRecord(
+          cursor,
+          "PHOTO",
+          {
+            photoId: photo.id,
+            seq: photo.seq,
+            source: photo.source,
+            filename: photo.filename,
+            sha256: photo.sha256,
+            lat: photo.lat ?? (fix.mode === "gnss" ? (fix.lat ?? job.lat) : job.lat),
+            lon: photo.lon ?? (fix.mode === "gnss" ? (fix.lon ?? job.lon) : job.lon),
+            pitchDeg: photo.pitchDeg ?? 0,
+            bearingDeg: photo.bearingDeg ?? 0,
+            caption: photo.caption || "",
+          },
+          photo.at,
+        );
+        records.push(cursor);
+      }
+      for (const vf of walk.voiceFindings ?? []) {
+        cursor = await appendRecord(
+          cursor,
+          "VOICE_FINDING",
+          {
+            findingId: vf.id,
+            planeId: vf.planeId,
+            label: vf.label,
+            category: vf.category,
+            severity: vf.severity,
+            confidence: Number(vf.confidence.toFixed(2)),
+            detail: vf.detail,
+          },
+          vf.capturedAt,
+        );
+        records.push(cursor);
+      }
+      cursor = await appendRecord(
+        cursor,
+        "ATTEST",
+        {
+          pitch: sheet.pitchLabel,
+          pitchDeg: Number(sheet.pitchDeg.toFixed(1)),
+          squares: Number(sheet.squares.toFixed(2)),
+          area: Math.round(sheet.areaSqFt),
+          scaleFt: walk.scaleFt ?? 0,
+          site: fix.mode,
+          plumbDeg: Number(walk.plumb.toFixed(2)),
+          notesLen: (walk.fieldNotes ?? "").trim().length,
+        },
+        at,
+      );
       records.push(cursor);
       if (walk.ocrConfirmed) {
         cursor = await appendRecord(cursor, "CORRECTION", { from: job.misread, to: job.truthLabel }, at);
@@ -282,7 +656,11 @@ export const useField = create<FieldState>((set, get) => ({
       cursor = await appendRecord(
         cursor,
         "CUSTODY",
-        { holder: "on-device sample book", transmitted: false },
+        {
+          holder: "on-device sample book",
+          transmitted: state.online,
+          offlineSealed: !state.online,
+        },
         at,
       );
       records.push(cursor);
@@ -306,7 +684,7 @@ export const useField = create<FieldState>((set, get) => ({
         tier: "Verified by AUCTUM",
         squares: sheet.squares,
         areaSqFt: sheet.areaSqFt,
-        pitch: job.pitchLabel,
+        pitch: sheet.pitchLabel,
         material: job.material,
         bundles: sheet.bundles,
         atlasFiled: false,
@@ -315,7 +693,21 @@ export const useField = create<FieldState>((set, get) => ({
         stride: state.stride,
         label: job.truthLabel,
       };
-      set({ packets: [packet, ...get().packets], sealing: false, view: "vault" });
+      const outboxEntry: OutboxItem = {
+        id: `obx-${packet.id}`,
+        kind: "seal",
+        jobCode: job.code,
+        createdAt: at,
+        bytes: JSON.stringify(packet).length,
+        status: state.online ? "synced" : "queued",
+        summary: `${packet.squares.toFixed(2)} sq · ${packet.merkle.slice(0, 12)}`,
+      };
+      set({
+        packets: [packet, ...get().packets],
+        outbox: [outboxEntry, ...get().outbox],
+        sealing: false,
+        view: "vault",
+      });
       persist(get());
     } catch (error) {
       set({
@@ -325,14 +717,41 @@ export const useField = create<FieldState>((set, get) => ({
     }
   },
   fileAtlas: (packetId) => {
+    const state = get();
+    const target = state.packets.find((p) => p.id === packetId);
+    const at = new Date().toISOString();
+    const outboxEntry: OutboxItem | null = target
+      ? {
+          id: `obx-atlas-${target.id}`,
+          kind: "atlas",
+          jobCode: target.code,
+          createdAt: at,
+          bytes: 1840,
+          status: state.online ? "synced" : "queued",
+          summary: `Atlas draft · ${target.squares.toFixed(2)} sq · ${target.material}`,
+        }
+      : null;
     set({
-      packets: get().packets.map((p) => (p.id === packetId ? { ...p, atlasFiled: true } : p)),
+      packets: state.packets.map((p) => (p.id === packetId ? { ...p, atlasFiled: true } : p)),
+      outbox: outboxEntry ? [outboxEntry, ...state.outbox] : state.outbox,
+    });
+    persist(get());
+  },
+  flushOutbox: () => {
+    const state = get();
+    if (!state.online) return;
+    set({
+      outbox: state.outbox.map((item) => ({ ...item, status: "synced" })),
     });
     persist(get());
   },
   setVerifyNote: (note) => set({ verifyNote: note }),
   resetBook: () => {
-    if (typeof window !== "undefined") window.localStorage.removeItem(KEY);
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(KEY);
+      window.localStorage.removeItem("fieldwright-spatial-v1");
+    }
+    applySunlightClass(false);
     set({ ...initial, hydrated: true, sealing: false, sealError: "", verifyNote: "" });
   },
 }));

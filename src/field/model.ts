@@ -1,6 +1,7 @@
 export type HeadId = "structnet" | "obb" | "obm" | "sam2" | "ocr" | "gsplat";
 export type DelegateId = "nnapi" | "dsp" | "gpu" | "cpu";
 export type ViewId = "ground" | "survey" | "vault" | "atlas" | "brief";
+export type StageViewMode = "iso" | "plan" | "profile";
 
 export type PlaneDef = {
   id: string;
@@ -18,6 +19,48 @@ export type FindingDef = {
   detail: string;
   showAt: number;
   confidence: number;
+  u: number;
+  v: number;
+};
+
+export type CaptureThumb = {
+  seq: number;
+  at: string;
+  mode: "camera" | "plate";
+  dataUrl: string;
+  hashPrefix: string;
+  pitchDeg: number | null;
+  bearingDeg: number | null;
+  lat: number | null;
+  lon: number | null;
+};
+
+export type SitePhoto = {
+  id: string;
+  seq: number;
+  at: string;
+  source: "camera" | "plate" | "upload";
+  filename: string;
+  caption: string;
+  dataUrl: string;
+  sha256: string;
+  pitchDeg: number | null;
+  bearingDeg: number | null;
+  lat: number | null;
+  lon: number | null;
+  planeId: string | null;
+};
+
+export type VoiceFinding = {
+  id: string;
+  planeId: string;
+  label: string;
+  detail: string;
+  severity: "minor" | "moderate" | "severe";
+  category: string;
+  confidence: number;
+  transcript: string;
+  capturedAt: string;
   u: number;
   v: number;
 };
@@ -54,6 +97,8 @@ export type Job = {
   storm: string;
   map: { x: number; y: number };
   structure: string;
+  hazards?: string[];
+  isCustom?: boolean;
 };
 
 export type Walk = {
@@ -63,6 +108,12 @@ export type Walk = {
   scaleFt: number | null;
   sam: { planeId: string; u: number; v: number }[];
   plumb: number;
+  pitchMeasuredDeg?: number | null;
+  compassBearingDeg?: number | null;
+  fieldNotes?: string;
+  captures?: CaptureThumb[];
+  photos?: SitePhoto[];
+  voiceFindings?: VoiceFinding[];
 };
 
 export type Fix = {
@@ -92,6 +143,7 @@ export type Takeoff = {
   hipLf: number;
   eaveLf: number;
   pitchDeg: number;
+  pitchLabel: string;
   material: string;
 };
 
@@ -104,6 +156,16 @@ export type Rig = {
   queue: number;
   normalConsistency: number;
   blur: number;
+};
+
+export type OutboxItem = {
+  id: string;
+  kind: "seal" | "atlas";
+  jobCode: string;
+  createdAt: string;
+  bytes: number;
+  status: "queued" | "synced";
+  summary: string;
 };
 
 export const HEADS: { id: HeadId; short: string; name: string; cite: string; ms: number; heat: number }[] = [
@@ -120,6 +182,20 @@ export const DELEGATES: { id: DelegateId; label: string; cost: number; thermal: 
   { id: "nnapi", label: "NNAPI", cost: 0.52, thermal: 0.36, note: "Vendor NPU. Fastest seal path." },
   { id: "gpu", label: "GPU", cost: 0.74, thermal: 0.51, note: "OpenGL ES / Vulkan compute." },
   { id: "cpu", label: "CPU", cost: 1.65, thermal: 0.73, note: "XNNPACK fallback. Widens stride." },
+];
+
+export const STORM_SWATHS: {
+  id: string;
+  label: string;
+  severity: string;
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  rot: number;
+}[] = [
+  { id: "ew14-core", label: "EW-14 Core · 1.25 in hail", severity: "severe", cx: 0.36, cy: 0.43, rx: 0.22, ry: 0.14, rot: -0.35 },
+  { id: "ew14-outer", label: "EW-14 Swath · 0.75 in / 58 kt", severity: "moderate", cx: 0.52, cy: 0.5, rx: 0.44, ry: 0.28, rot: -0.3 },
 ];
 
 export const JOBS: Job[] = [
@@ -153,6 +229,7 @@ export const JOBS: Job[] = [
     storm: "Demo cell EW-14 · 1.25 in hail · sample book, not a live NWS product",
     map: { x: 0.34, y: 0.42 },
     structure: "Eave fascia sight. No wall crack called.",
+    hazards: ["East corner service drop clearance", "Chimney flashing step-up"],
     planes: [
       { id: "n", name: "North slope", kind: "slope", lockAt: 2, ambiguous: false, areaSqFt: 548 },
       { id: "s", name: "South slope", kind: "slope", lockAt: 3, ambiguous: false, areaSqFt: 548 },
@@ -213,6 +290,7 @@ export const JOBS: Job[] = [
     storm: "Ponding after the same demo cell. No hail bruise on membrane.",
     map: { x: 0.62, y: 0.7 },
     structure: "North parapet out of plumb toward the deck.",
+    hazards: ["Wet TPO slip surface near drain sump", "18 ft parapet ladder tie-off"],
     planes: [{ id: "deck", name: "Membrane deck", kind: "deck", lockAt: 2, ambiguous: false, areaSqFt: 3590 }],
     findings: [
       {
@@ -267,6 +345,7 @@ export const JOBS: Job[] = [
     storm: "Ridge cap missing on the west third. Field otherwise seated.",
     map: { x: 0.72, y: 0.28 },
     structure: "Gable end plumb within a quarter inch at the sight.",
+    hazards: ["8:12 pitch steep-slope harness required", "Exposed felt along west ridge"],
     planes: [
       { id: "n", name: "North slope", kind: "slope", lockAt: 2, ambiguous: false, areaSqFt: 519 },
       { id: "s", name: "South slope", kind: "gable", lockAt: 3, ambiguous: false, areaSqFt: 519 },
@@ -287,16 +366,139 @@ export const JOBS: Job[] = [
 ];
 
 export function emptyWalk(): Walk {
-  return { frames: 0, merged: false, ocrConfirmed: false, scaleFt: null, sam: [], plumb: 0.35 };
+  return {
+    frames: 0,
+    merged: false,
+    ocrConfirmed: false,
+    scaleFt: null,
+    sam: [],
+    plumb: 0.35,
+    pitchMeasuredDeg: null,
+    compassBearingDeg: null,
+    fieldNotes: "",
+    captures: [],
+    photos: [],
+    voiceFindings: [],
+  };
 }
 
-export function jobById(id: string): Job {
-  return JOBS.find((j) => j.id === id) ?? JOBS[0]!;
+export function allJobs(customJobs: Job[] = []): Job[] {
+  return [...JOBS, ...customJobs];
+}
+
+export function jobById(id: string, customJobs: Job[] = []): Job {
+  const list = allJobs(customJobs);
+  return list.find((j) => j.id === id) ?? JOBS[0]!;
+}
+
+export function buildCustomJob(input: {
+  address: string;
+  roofArchetype: "hip" | "gable" | "deck";
+  pitchRise: number;
+  storyFt: number;
+  mapX: number;
+  mapY: number;
+  lat?: number;
+  lon?: number;
+  count: number;
+}): Job {
+  const num = 1850 + input.count;
+  const id = `fw-${num}`;
+  const code = `FW-${num}`;
+  const w = input.roofArchetype === "deck" ? 64 : 40;
+  const d = input.roofArchetype === "deck" ? 40 : 28;
+  const rise = Math.max(0.25, Math.min(14, input.pitchRise));
+  const pitchLabel = rise < 1 ? `${rise}:12` : `${Math.round(rise)}:12`;
+  const sec = Math.sqrt(1 + (rise / 12) ** 2);
+  const planes: PlaneDef[] =
+    input.roofArchetype === "deck"
+      ? [{ id: "deck", name: "Membrane deck", kind: "deck", lockAt: 2, ambiguous: false, areaSqFt: Math.round(w * d * sec) }]
+      : input.roofArchetype === "hip"
+        ? [
+            { id: "n", name: "North slope", kind: "slope", lockAt: 2, ambiguous: false, areaSqFt: Math.round((w * d * 0.38) * sec) },
+            { id: "s", name: "South slope", kind: "slope", lockAt: 3, ambiguous: false, areaSqFt: Math.round((w * d * 0.38) * sec) },
+            { id: "e", name: "East hip", kind: "hip", lockAt: 4, ambiguous: false, areaSqFt: Math.round((w * d * 0.12) * sec) },
+            { id: "w", name: "West hip", kind: "hip", lockAt: 5, ambiguous: false, areaSqFt: Math.round((w * d * 0.12) * sec) },
+          ]
+        : [
+            { id: "n", name: "North slope", kind: "slope", lockAt: 2, ambiguous: false, areaSqFt: Math.round((w * d * 0.5) * sec) },
+            { id: "s", name: "South slope", kind: "gable", lockAt: 3, ambiguous: false, areaSqFt: Math.round((w * d * 0.5) * sec) },
+          ];
+
+  const lat = input.lat ?? Number((32.837 - (input.mapY - 0.5) * 0.03).toFixed(4));
+  const lon = input.lon ?? Number((-97.094 + (input.mapX - 0.5) * 0.04).toFixed(4));
+  const isDeck = input.roofArchetype === "deck";
+  const roofClass = isDeck
+    ? "Low slope · TPO"
+    : input.roofArchetype === "hip"
+      ? "Hip · architectural asphalt"
+      : "Gable · architectural asphalt";
+
+  return {
+    id,
+    code,
+    family: "Offline field intake",
+    address: input.address.trim() || `Field Pin ${code}`,
+    place: "Offline Sector · Euless",
+    lat,
+    lon,
+    pay: isDeck ? 172 : rise >= 7 ? 154 : 138,
+    distanceMi: 0.4,
+    roofClass,
+    pitchLabel,
+    pitchRise: rise,
+    waste: isDeck ? 0.06 : input.roofArchetype === "hip" ? 0.12 : 0.08,
+    material: isDeck ? "60-mil TPO" : "Architectural asphalt",
+    bundlesPerSquare: isDeck ? 0 : 3,
+    ridgeLf: isDeck ? 0 : input.roofArchetype === "hip" ? 20 : w,
+    hipLf: input.roofArchetype === "hip" ? 44 : 0,
+    eaveLf: (w + d) * 2,
+    overhangFt: isDeck ? 0.4 : 1.1,
+    storyFt: input.storyFt,
+    needsMerge: false,
+    frameTarget: 6,
+    misread: isDeck ? "Firestone UltraPly" : "CertainTeed Landmark",
+    truthLabel: isDeck ? "Firestone UltraPly TPO 60" : "CertainTeed Landmark Pro",
+    footprint: { w, d },
+    ridgeInset: input.roofArchetype === "hip" ? 10 : 0,
+    storm: "Logged offline in field queue · pending cellular relay",
+    map: { x: Math.max(0.08, Math.min(0.92, input.mapX)), y: Math.max(0.1, Math.min(0.88, input.mapY)) },
+    structure: "Field intake logged from phone sight.",
+    hazards: rise >= 7 ? ["Steep-slope harness advisory", "Verify perimeter drop before climb"] : ["Field intake — confirm drop & ladder footing"],
+    isCustom: true,
+    planes,
+    findings: [
+      {
+        id: `${id}-f1`,
+        planeId: planes[0]!.id,
+        label: isDeck ? "Seam stress zone" : "Field impact mark",
+        detail: "Flagged during offline mobile sweep. Ready for SAM 2 boundary prompt.",
+        showAt: 3,
+        confidence: 0.84,
+        u: 0.48,
+        v: 0.45,
+      },
+    ],
+  };
 }
 
 export function scaleRatio(job: Job, walk: Walk): number {
   if (walk.scaleFt == null) return 1;
   return walk.scaleFt / job.storyFt;
+}
+
+export function riseOverTwelveLabel(deg: number): string {
+  const clamped = Math.max(0.5, Math.min(55, Math.abs(deg)));
+  const rise = Math.tan((clamped * Math.PI) / 180) * 12;
+  if (rise < 1) return `${rise.toFixed(2)}:12`;
+  return `${rise.toFixed(1)}:12`;
+}
+
+export function effectivePitchDeg(job: Job, walk: Walk): number {
+  if (walk.pitchMeasuredDeg != null && Number.isFinite(walk.pitchMeasuredDeg)) {
+    return walk.pitchMeasuredDeg;
+  }
+  return (Math.atan(job.pitchRise / 12) * 180) / Math.PI;
 }
 
 export function livePlanes(job: Job, walk: Walk): LivePlane[] {
@@ -317,36 +519,54 @@ export function livePlanes(job: Job, walk: Walk): LivePlane[] {
 }
 
 export function liveFindings(job: Job, walk: Walk): LiveFinding[] {
-  return job.findings.map((f) => {
+  const base = job.findings.map((f) => {
     const prompted = walk.sam.some((s) => s.planeId === f.planeId);
     const confidence = Math.min(0.98, f.confidence + (prompted ? 0.05 : 0));
     return { ...f, confidence, visible: walk.frames >= f.showAt };
   });
+  const voice = (walk.voiceFindings ?? []).map((vf) => ({
+    id: vf.id,
+    planeId: vf.planeId,
+    label: `${vf.label} [VOICE · ${vf.severity.toUpperCase()}]`,
+    detail: vf.detail,
+    showAt: 0,
+    confidence: vf.confidence,
+    u: vf.u,
+    v: vf.v,
+    visible: true,
+  }));
+  return [...base, ...voice];
 }
 
 export function pitchDeg(job: Job): number {
   return (Math.atan(job.pitchRise / 12) * 180) / Math.PI;
 }
 
-export function takeoff(job: Job, walk: Walk): Takeoff {
+export function takeoff(job: Job, walk: Walk, wasteOverride: number | null = null): Takeoff {
   const planes = livePlanes(job, walk).filter((p) => p.locked && !p.ambiguous);
   const areaNominal = planes.reduce((sum, p) => sum + p.areaSqFt, 0);
   const ratio = scaleRatio(job, walk);
-  const area = areaNominal * ratio * ratio;
+  const deg = effectivePitchDeg(job, walk);
+  const baseDeg = pitchDeg(job);
+  const pitchFactor = Math.cos((baseDeg * Math.PI) / 180) / Math.max(0.45, Math.cos((deg * Math.PI) / 180));
+  const area = areaNominal * ratio * ratio * (walk.pitchMeasuredDeg != null ? pitchFactor : 1);
   const squares = area / 100;
-  const orderSquares = squares * (1 + job.waste);
+  const waste = wasteOverride != null ? wasteOverride : job.waste;
+  const orderSquares = squares * (1 + waste);
+  const pitchLabel = walk.pitchMeasuredDeg != null ? riseOverTwelveLabel(deg) : job.pitchLabel;
   return {
     calibrated: walk.scaleFt != null,
     ratio,
     areaSqFt: area,
     squares,
     orderSquares,
-    waste: job.waste,
+    waste,
     bundles: job.bundlesPerSquare > 0 ? Math.ceil(orderSquares * job.bundlesPerSquare) : null,
     ridgeLf: job.ridgeLf * ratio,
     hipLf: job.needsMerge && !walk.merged ? 0 : job.hipLf * ratio,
     eaveLf: job.eaveLf * ratio,
-    pitchDeg: pitchDeg(job),
+    pitchDeg: deg,
+    pitchLabel,
     material: job.material,
   };
 }
@@ -363,6 +583,52 @@ export function rig(head: HeadId, delegate: DelegateId, stride: 1 | 2 | 4, frame
   const normalConsistency = Math.min(0.96, 0.48 + frames * 0.07);
   const blur = Math.min(0.97, 0.35 + frames * 0.09);
   return { inferMs, thermal, captureFps, inferEvery: stride, dropped, queue, normalConsistency, blur };
+}
+
+export type RadarAxis = {
+  id: string;
+  label: string;
+  value: number;
+  threshold: number;
+};
+
+export function calibrationProfile(
+  job: Job,
+  walk: Walk,
+  consented: boolean,
+  fix: Fix,
+  head: HeadId,
+  delegate: DelegateId,
+  stride: 1 | 2 | 4,
+): RadarAxis[] {
+  const r = rig(head, delegate, stride, walk.frames);
+  const frameProgress = Math.min(1, walk.frames / Math.max(1, job.frameTarget));
+  const topoVal = !job.needsMerge ? 1 : walk.merged ? 0.96 : walk.frames >= 4 ? 0.38 : 0.65;
+  const thermalHeadroom = Math.max(0.1, Math.min(1, 1 - r.thermal + 0.25));
+  return [
+    { id: "normals", label: "NORM", value: r.normalConsistency, threshold: 0.85 },
+    { id: "blur", label: "SHARP", value: r.blur, threshold: 0.75 },
+    { id: "frames", label: "FRAMES", value: frameProgress, threshold: 0.85 },
+    { id: "topo", label: "TOPO", value: topoVal, threshold: 0.85 },
+    { id: "scale", label: "SCALE", value: walk.scaleFt != null ? 0.95 : 0.35, threshold: 0.85 },
+    { id: "label", label: "OCR", value: walk.ocrConfirmed ? 0.98 : 0.42, threshold: 0.85 },
+    { id: "site", label: "GNSS", value: fix.mode === "gnss" ? 0.96 : fix.mode === "manual" ? 0.84 : 0.2, threshold: 0.8 },
+    { id: "thermal", label: "THERM", value: consented ? thermalHeadroom : 0.25, threshold: 0.55 },
+  ];
+}
+
+export function thermalCurve(head: HeadId, delegate: DelegateId) {
+  return ([1, 2, 4] as const).map((stride) => {
+    const r = rig(head, delegate, stride, 5);
+    return {
+      stride,
+      label: `1/${stride}`,
+      inferMs: r.inferMs,
+      thermal: r.thermal,
+      captureFps: r.captureFps,
+      dropped: r.dropped,
+    };
+  });
 }
 
 export type Gate = { id: string; label: string; detail: string; ok: boolean; flag?: boolean };
@@ -455,3 +721,18 @@ export function money(n: number): string {
 export function feet(n: number): string {
   return `${n.toFixed(n >= 20 ? 0 : 1)} ft`;
 }
+
+export const K_DENSE_ADAPTERS: {
+  head: string;
+  model: string;
+  role: string;
+  budgetTarget: string;
+  gateLink: string;
+}[] = [
+  { head: "Planes", model: "RoofStructNet + ST-CoMerge", role: "Plane graph & false-valley pruning", budgetTarget: "34 ms INT8 / NNAPI", gateLink: "Topology" },
+  { head: "Edges", model: "YOLOv8-OBB", role: "Oriented eave, ridge, and hip polygonization", budgetTarget: "22 ms INT8 / DSP", gateLink: "Sharpness" },
+  { head: "Footprint", model: "OBMv2 + U-Net Quantized", role: "Off-nadir roof vs. wall overhang ring", budgetTarget: "29 ms INT8 / NNAPI", gateLink: "Scale" },
+  { head: "Prompt", model: "SAM 2 Mobile", role: "On-device tap mask for hail/flashing bounds", budgetTarget: "48 ms / GPU-NPU", gateLink: "Condition" },
+  { head: "Stamp", model: "PaddleOCR Mobile", role: "Shingle / membrane label verification", budgetTarget: "16 ms / CPU-DSP", gateLink: "Label" },
+  { head: "Splats", model: "SAViT-NeRF + LiDAR-3DGS", role: "Cross-view normal consistency & damage field", budgetTarget: "61 ms / Stride 1/2", gateLink: "Normals" },
+];

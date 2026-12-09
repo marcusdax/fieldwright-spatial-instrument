@@ -34,10 +34,27 @@
   --radius-lg: 3px;
 }
 
+:root.sunlight {
+  --color-paper: #ffffff;
+  --color-paper-deep: #dce2ce;
+  --color-paper-warm: #f2ece1;
+  --color-elevated: #eff2e6;
+  --color-ink: #0a120e;
+  --color-ink-soft: #1a2821;
+  --color-sage: #313d34;
+  --color-line: rgb(10 18 14 / 0.24);
+  --color-line-strong: rgb(10 18 14 / 0.54);
+  --color-oxblood: #7a1f14;
+  --color-review: #6b4208;
+  --color-verified: #17542a;
+  --color-teal: #0e5252;
+}
+
 @layer base {
   html,
   body {
     height: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
@@ -47,6 +64,12 @@
     font-size: 1rem;
     line-height: 1.5;
     overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
   }
 
   button:not(:disabled),
@@ -68,7 +91,7 @@
 @utility eyebrow {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--color-sage);
   line-height: 1.4;
@@ -89,11 +112,11 @@
 
 @utility stamp {
   font-family: var(--font-mono);
-  font-size: 0.625rem;
-  letter-spacing: 0.08em;
+  font-size: 0.6875rem;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   line-height: 1.2;
-  padding: 0.2rem 0.4rem;
+  padding: 0.25rem 0.5rem;
   border: 1px solid var(--color-line-strong);
   border-radius: 2px;
   white-space: nowrap;
@@ -112,3 +135,44 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@media print {
+  @page {
+    size: letter portrait;
+    margin: 0.5in;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #17231d !important;
+    height: auto !important;
+  }
+
+  aside,
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-report-sheet {
+    border: none !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

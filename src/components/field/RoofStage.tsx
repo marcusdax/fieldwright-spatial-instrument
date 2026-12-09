@@ -1,17 +1,8 @@
 import { useEffect, useRef } from "react";
-import type { HeadId, Job, LiveFinding, LivePlane, Walk } from "@/field/model";
+import { effectivePitchDeg, riseOverTwelveLabel, type HeadId, type Job, type LiveFinding, type LivePlane, type StageViewMode, type Walk } from "@/field/model";
 
 type Xyz = [number, number, number];
 type Pt = [number, number];
-
-const INK = "#17231d";
-const SAGE = "#526055";
-const PAPER = "#f1f2ea";
-const WARM = "#e9e2d6";
-const OXBLOOD = "#8c2f22";
-const REVIEW = "#7e5415";
-const VERIFIED = "#27693b";
-const TEAL = "#1a6666";
 
 type Hit = { id: string; pts: Pt[] };
 
@@ -21,7 +12,7 @@ export function RoofStage({
   findings,
   walk,
   head,
-  plan,
+  stageMode,
   selected,
   onSelect,
   onSam,
@@ -31,7 +22,7 @@ export function RoofStage({
   findings: LiveFinding[];
   walk: Walk;
   head: HeadId;
-  plan: boolean;
+  stageMode: StageViewMode;
   selected: string | null;
   onSelect: (id: string) => void;
   onSam: (planeId: string, u: number, v: number) => void;
@@ -51,11 +42,29 @@ export function RoofStage({
       canvas.height = Math.floor(cssH * dpr);
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
+
+      const cs = getComputedStyle(document.documentElement);
+      const INK = cs.getPropertyValue("--color-ink").trim() || "#17231d";
+      const SAGE = cs.getPropertyValue("--color-sage").trim() || "#526055";
+      const PAPER = cs.getPropertyValue("--color-paper").trim() || "#f1f2ea";
+      const WARM = cs.getPropertyValue("--color-paper-warm").trim() || "#e9e2d6";
+      const OXBLOOD = cs.getPropertyValue("--color-oxblood").trim() || "#8c2f22";
+      const REVIEW = cs.getPropertyValue("--color-review").trim() || "#7e5415";
+      const VERIFIED = cs.getPropertyValue("--color-verified").trim() || "#27693b";
+      const TEAL = cs.getPropertyValue("--color-teal").trim() || "#1a6666";
+
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = PAPER;
       ctx.fillRect(0, 0, cssW, cssH);
 
+      if (stageMode === "profile") {
+        drawProfileElevation(ctx, cssW, cssH, job, walk, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
+
+      const plan = stageMode === "plan";
       const solids = roofSolids(job);
       const rawOf = (p: Xyz): Pt => (plan ? [p[0], p[1]] : [(p[0] - p[1]) * 0.866, (p[0] + p[1]) * 0.5 - p[2]]);
       const cloud: Pt[] = [];
@@ -131,7 +140,7 @@ export function RoofStage({
           ctx.beginPath();
           ctx.arc(x, y, 11, 0, Math.PI * 2);
           ctx.strokeStyle = TEAL;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         }
       }
@@ -149,7 +158,7 @@ export function RoofStage({
         trace(ctx, pts);
         ctx.setLineDash([2, 3]);
         ctx.strokeStyle = REVIEW;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.2;
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -191,7 +200,8 @@ export function RoofStage({
       ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
       const plate = plan ? "PLATE 03  /  HOMOGRAPHY" : "PLATE 03  /  ISOMETRIC";
       ctx.fillText(plate, 16, 24);
-      ctx.fillText(job.code, 16, cssH - 16);
+      ctx.fillText(`${job.code} · ${walk.frames}/${job.frameTarget} KF`, 16, cssH - 16);
+
       const label = walk.ocrConfirmed ? job.truthLabel : job.misread;
       if (head === "ocr" || walk.frames > 0) {
         const tw = Math.min(cssW - 32, ctx.measureText(label).width + 16);
@@ -204,7 +214,7 @@ export function RoofStage({
       }
       if (plan) {
         ctx.fillStyle = INK;
-        ctx.fillText("N", cssW - 28, 44);
+        ctx.fillText(walk.compassBearingDeg != null ? `N ${walk.compassBearingDeg}°` : "N", cssW - 54, 52);
       }
 
       hits.current = nextHits;
@@ -214,15 +224,16 @@ export function RoofStage({
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [job, planes, findings, walk, head, plan, selected]);
+  }, [job, planes, findings, walk, head, stageMode, selected]);
 
   return (
     <canvas
       ref={ref}
-      className="h-72 w-full touch-none bg-paper sm:h-96 lg:h-[32rem]"
+      className="h-72 w-full touch-none bg-paper sm:h-96 lg:h-[30rem]"
       role="img"
-      aria-label={`${job.roofClass} survey plate for ${job.address}. ${plan ? "Plan view." : "Isometric view."}`}
+      aria-label={`${job.roofClass} survey plate for ${job.address}. ${stageMode} view.`}
       onPointerDown={(event) => {
+        if (stageMode === "profile") return;
         const canvas = ref.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
@@ -238,6 +249,98 @@ export function RoofStage({
       }}
     />
   );
+}
+
+function drawProfileElevation(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  job: Job,
+  walk: Walk,
+  colors: { INK: string; SAGE: string; WARM: string; OXBLOOD: string; VERIFIED: string; TEAL: string },
+) {
+  const { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL } = colors;
+  ctx.strokeStyle = "rgb(23 35 29 / 0.28)";
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  ctx.fillStyle = SAGE;
+  ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+  ctx.fillText("PLATE 03  /  SECTION ELEVATION", 16, 24);
+
+  const groundY = h - 42;
+  const wallX0 = w * 0.26;
+  const wallX1 = w * 0.74;
+  const span = wallX1 - wallX0;
+  const leanPx = (walk.plumb / 2) * 14;
+  const storyScale = Math.min(96, Math.max(48, (walk.scaleFt ?? job.storyFt) * 5.2));
+  const eaveY = groundY - storyScale;
+  const deg = effectivePitchDeg(job, walk);
+  const risePx = Math.min(eaveY - 46, Math.tan((deg * Math.PI) / 180) * (span / 2));
+  const ridgeY = eaveY - risePx;
+  const overhang = 18;
+
+  // Ground line
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.14, groundY);
+  ctx.lineTo(w * 0.86, groundY);
+  ctx.stroke();
+
+  // Wall section with plumb lean exaggeration
+  ctx.fillStyle = WARM;
+  ctx.beginPath();
+  ctx.moveTo(wallX0, groundY);
+  ctx.lineTo(wallX0 + leanPx, eaveY);
+  ctx.lineTo(wallX1 + leanPx, eaveY);
+  ctx.lineTo(wallX1, groundY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Roof section triangle
+  const isDeck = job.planes.some((p) => p.kind === "deck");
+  ctx.beginPath();
+  if (isDeck) {
+    ctx.moveTo(wallX0 + leanPx - 8, eaveY);
+    ctx.lineTo(wallX1 + leanPx + 8, eaveY - Math.max(6, risePx * 0.3));
+    ctx.lineTo(wallX1 + leanPx + 8, eaveY);
+  } else {
+    ctx.moveTo(wallX0 + leanPx - overhang, eaveY + 4);
+    ctx.lineTo((wallX0 + wallX1) / 2 + leanPx, ridgeY);
+    ctx.lineTo(wallX1 + leanPx + overhang, eaveY + 4);
+  }
+  ctx.strokeStyle = walk.pitchMeasuredDeg != null ? VERIFIED : TEAL;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Pitch rise/run callout triangle
+  if (!isDeck) {
+    const midX = (wallX0 + wallX1) / 2 + leanPx;
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = OXBLOOD;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(midX, ridgeY);
+    ctx.lineTo(midX, eaveY);
+    ctx.lineTo(wallX1 + leanPx, eaveY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Labels
+  ctx.fillStyle = INK;
+  ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+  ctx.fillText(`EAVE ${(walk.scaleFt ?? job.storyFt).toFixed(1)} ft`, 22, (groundY + eaveY) / 2);
+  ctx.fillText(
+    `PITCH ${riseOverTwelveLabel(deg)} (${deg.toFixed(1)}°)${walk.pitchMeasuredDeg != null ? " [SIGHTED]" : ""}`,
+    w * 0.26,
+    Math.max(44, ridgeY - 10),
+  );
+  ctx.fillStyle = Math.abs(walk.plumb) > 1 ? OXBLOOD : SAGE;
+  ctx.fillText(`WALL PLUMB ${walk.plumb.toFixed(2)}°`, 16, h - 16);
 }
 
 function roofSolids(job: Job): { id: string; pts: Xyz[] }[] {

@@ -1,0 +1,308 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated field inspector profile isolated per user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "role": {
+          "type": "string",
+          "enum": ["inspector"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "FieldParcel": {
+      "title": "FieldParcel",
+      "description": "Custom offline or field-intake roof survey parcel owned by an inspector.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "roofClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "pitchLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lon": {
+          "type": "number"
+        },
+        "storyFt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "code", "address", "roofClass", "pitchLabel", "lat", "lon", "storyFt", "createdAt", "updatedAt"]
+    },
+    "SealedPacket": {
+      "title": "SealedPacket",
+      "description": "Cryptographically sealed AUCTUM roof survey dossier metadata (no raw image blobs).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "sealedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "merkle": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "tier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "squares": {
+          "type": "number"
+        },
+        "areaSqFt": {
+          "type": "number"
+        },
+        "pitch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "material": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "atlasFiled": {
+          "type": "boolean"
+        },
+        "recordCount": {
+          "type": "integer"
+        },
+        "photoCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "jobId",
+        "code",
+        "address",
+        "sealedAt",
+        "merkle",
+        "tier",
+        "squares",
+        "areaSqFt",
+        "pitch",
+        "material",
+        "label",
+        "atlasFiled",
+        "recordCount",
+        "photoCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhotoManifest": {
+      "title": "PhotoManifest",
+      "description": "Geotagged, timestamped, SHA-256 hashed photo provenance manifest linked to a sealed packet.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "packetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "capturedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["camera", "plate", "upload"]
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lon": {
+          "type": "number"
+        },
+        "pitchDeg": {
+          "type": "number"
+        },
+        "bearingDeg": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "packetId",
+        "sha256",
+        "capturedAt",
+        "source",
+        "filename",
+        "caption",
+        "lat",
+        "lon",
+        "pitchDeg",
+        "bearingDeg",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private inspector account profile, readable and writable solely by the matching authenticated UID."
+    },
+    "/users/{userId}/parcels/{parcelId}": {
+      "schema": { "$ref": "#/entities/FieldParcel" },
+      "description": "Inspector's custom offline field intake parcels."
+    },
+    "/users/{userId}/packets/{packetId}": {
+      "schema": { "$ref": "#/entities/SealedPacket" },
+      "description": "Sealed AUCTUM packet evidence metadata and Merkle root anchored under the owning inspector."
+    },
+    "/users/{userId}/packets/{packetId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoManifest" },
+      "description": "Immutable SHA-256 photo provenance metadata records attached to a sealed packet."
+    }
+  }
+}

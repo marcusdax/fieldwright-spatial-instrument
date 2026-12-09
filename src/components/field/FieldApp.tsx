@@ -1,12 +1,41 @@
 import { useEffect, useState } from "react";
-import { Archive, BookOpen, Landmark, Map, ScanLine } from "lucide-react";
-import { verifyChain } from "@/field/chain";
 import {
+  Archive,
+  BookOpen,
+  Download,
+  FolderArchive,
+  Images,
+  Landmark,
+  Map,
+  Mic,
+  Plus,
+  Radio,
+  ScanLine,
+  ShieldAlert,
+  Smartphone,
+  Sun,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
+import {
+  buildBulkVaultArchive,
+  buildEvidenceBundle,
+  buildStacGeoJson,
+  buildTakeoffCsv,
+  digestHex,
+  downloadBlobFile,
+  downloadTextFile,
+  simulateTamperCheck,
+  verifyChain,
+} from "@/field/chain";
+import { auth, syncPacketToFirestore, syncParcelToFirestore } from "@/field/firebase";
+import {
+  allJobs,
+  calibrationProfile,
   DELEGATES,
-  HEADS,
-  JOBS,
   feet,
   gates,
+  HEADS,
   jobById,
   liveFindings,
   livePlanes,
@@ -16,10 +45,26 @@ import {
   takeoff,
   tierName,
   type Fix,
+  type Job,
+  type StageViewMode,
   type ViewId,
 } from "@/field/model";
 import { useField } from "@/field/store";
+import { AuthSyncCard } from "@/components/field/AuthBar";
+import { AtlasPdfReportPanel } from "@/components/field/AtlasPdfReport";
+import { FieldAIPanel } from "@/components/field/FieldAIPanel";
+import {
+  CaptureThermalCurve,
+  DispatchLedgerChart,
+  GateCalibrationRadar,
+  TakeoffBreakdownChart,
+} from "@/components/field/FieldCharts";
+import { FieldManualSection } from "@/components/field/FieldManualSection";
+import { GoogleFieldMap } from "@/components/field/GoogleFieldMap";
+import { PhoneCameraRig } from "@/components/field/PhoneCameraRig";
+import { PhotoDrawer } from "@/components/field/PhotoDrawer";
 import { PlatMap } from "@/components/field/PlatMap";
+import { PWAInstallButton } from "@/components/field/PWAInstallButton";
 import { RoofStage } from "@/components/field/RoofStage";
 
 const NAV: { id: ViewId; label: string; icon: typeof Map }[] = [
@@ -27,16 +72,32 @@ const NAV: { id: ViewId; label: string; icon: typeof Map }[] = [
   { id: "survey", label: "Survey", icon: ScanLine },
   { id: "vault", label: "Vault", icon: Archive },
   { id: "atlas", label: "Atlas", icon: Landmark },
-  { id: "brief", label: "Brief", icon: BookOpen },
+  { id: "brief", label: "Manual", icon: BookOpen },
 ];
 
 export function FieldApp() {
   const field = useField();
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiTab, setAiTab] = useState<"triage" | "maps" | "voice" | "chat">("triage");
+
   useEffect(() => {
     field.hydrate();
   }, [field]);
 
-  const job = jobById(field.activeJobId);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOnline = () => useField.getState().setOnline(true);
+    const onOffline = () => useField.getState().setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  const jobs = allJobs(field.customJobs);
+  const job = jobById(field.activeJobId, field.customJobs);
   const walk = field.walks[job.id] ?? {
     frames: 0,
     merged: false,
@@ -44,69 +105,127 @@ export function FieldApp() {
     scaleFt: null,
     sam: [],
     plumb: 0.35,
+    pitchMeasuredDeg: null,
+    compassBearingDeg: null,
+    fieldNotes: "",
+    captures: [],
+    photos: [],
   };
   const fix = field.fixes[job.id] ?? { mode: "none" as const };
   const consented = field.consented.includes(job.id);
   const packet = field.packets.find((item) => item.jobId === job.id);
-  const earned = field.packets.reduce((sum, item) => sum + (jobById(item.jobId).pay || 0), 0);
+  const earned = field.packets.reduce((sum, item) => sum + (jobById(item.jobId, field.customJobs).pay || 0), 0);
+  const queuedCount = field.outbox.filter((o) => o.status === "queued").length;
+
+  const openAiDesk = (tab: "triage" | "maps" | "voice" | "chat") => {
+    setAiTab(tab);
+    setAiOpen(true);
+  };
 
   return (
     <div className="min-h-dvh bg-paper text-ink">
       <div className="mx-auto flex min-h-dvh w-full max-w-[1600px] lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
         <aside className="hidden border-r border-line lg:flex lg:flex-col">
           <Brand />
-          <nav className="flex flex-col gap-1 px-3 py-4">
+          <nav className="flex flex-col gap-1 px-3 py-4" aria-label="Primary sections">
             {NAV.map((item) => (
               <NavButton key={item.id} item={item} active={field.view === item.id} onClick={() => field.setView(item.id)} />
             ))}
           </nav>
-          <div className="mt-auto border-t border-line px-4 py-4">
-            <p className="eyebrow">Today</p>
-            <p className="stat mt-1 text-lg">{money(earned)}</p>
-            <p className="mt-1 text-xs text-sage">Demonstration ledger. Not a payout.</p>
+          <div className="mt-auto space-y-3 border-t border-line px-4 py-4">
+            <div>
+              <p className="eyebrow">Today</p>
+              <p className="stat mt-1 text-lg">{money(earned)}</p>
+              <p className="mt-1 text-xs text-sage">Demonstration ledger · on-device vault</p>
+            </div>
+            {queuedCount > 0 && (
+              <div className="border border-line-strong bg-elevated p-2.5">
+                <p className="stat text-xs text-review">{queuedCount} queued offline</p>
+                {field.online && (
+                  <button
+                    type="button"
+                    onClick={field.flushOutbox}
+                    className="mt-1.5 min-h-9 w-full bg-ink px-2 text-xs text-paper"
+                  >
+                    Sync queued items
+                  </button>
+                )}
+              </div>
+            )}
+            <a
+              href="/api/download/apk"
+              download="fieldwright-spatial-instrument-v1.0.0.apk"
+              className="inline-flex min-h-10 w-full items-center justify-center gap-2 border border-ink bg-elevated px-3 text-xs font-medium text-ink"
+            >
+              <Smartphone className="size-3.5 text-teal" aria-hidden />
+              <span>Download Android APK</span>
+            </a>
           </div>
         </aside>
 
         <div className="flex min-w-0 flex-col">
-          <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-paper px-4 py-3">
-            <span className="lg:hidden">
-              <Seal className="size-9 text-ink" />
-            </span>
-            <div className="min-w-0">
-              <p className="eyebrow">Odasi · Auctum field</p>
-              <h1 className="wordmark text-xl">Fieldwright</h1>
+          <header className="sticky top-0 z-10 flex min-h-[52px] items-center justify-between gap-2 border-b border-line bg-paper px-3 py-2 sm:px-4">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="lg:hidden">
+                <Seal className="size-8 text-ink" />
+              </span>
+              <h1 className="wordmark truncate text-xl">Fieldwright</h1>
             </div>
-            <button
-              type="button"
-              className="ml-auto inline-flex min-h-11 items-center gap-2 border border-line-strong px-3 text-xs"
-              onClick={() => field.setOnline(!field.online)}
-            >
-              <span className={`size-2 rounded-full ${field.online ? "bg-verified" : "bg-review"}`} />
-              <span className="stat">{field.online ? "ONLINE" : "OFFLINE"}</span>
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => openAiDesk("triage")}
+                className="inline-flex min-h-11 items-center gap-1.5 border border-ink bg-elevated px-2.5 text-xs font-medium text-ink whitespace-nowrap shrink-0"
+              >
+                <Radio className="size-3.5 text-teal" strokeWidth={1.7} aria-hidden />
+                <span>Field AI</span>
+              </button>
+              <PWAInstallButton />
+              <button
+                type="button"
+                aria-label={field.sunlight ? "Switch to archival paper contrast" : "Switch to high-contrast sunlight mode"}
+                onClick={() => field.setSunlight(!field.sunlight)}
+                className={`inline-flex min-h-11 items-center gap-1.5 border px-2.5 text-xs whitespace-nowrap shrink-0 ${field.sunlight ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+              >
+                <Sun className="size-3.5" strokeWidth={1.6} aria-hidden />
+                <span className="hidden sm:inline">{field.sunlight ? "Sunlit" : "Paper"}</span>
+              </button>
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center gap-1.5 border border-line-strong px-2.5 text-xs whitespace-nowrap shrink-0"
+                onClick={() => field.setOnline(!field.online)}
+              >
+                <span className={`stat ${field.online ? "text-verified" : "text-review"}`}>
+                  {field.online ? "● ONLINE" : "◐ OFFLINE"}
+                </span>
+                {queuedCount > 0 && <span className="stat text-review">({queuedCount})</span>}
+              </button>
+            </div>
           </header>
 
-          <a
-            href="/fieldwright-spatial-instrument.zip"
-            download="fieldwright-spatial-instrument.zip"
-            className="flex min-h-11 items-center justify-between border-b border-line bg-paper-deep px-4 text-sm text-ink"
-          >
-            <span>Download the source packet</span>
-            <span className="stat text-xs">ZIP</span>
-          </a>
-
-          <main className="flex-1 px-4 py-4 pb-28 lg:px-6 lg:pb-8">
+          <main className="flex-1 px-3 py-4 pb-24 sm:px-4 lg:px-6 lg:pb-8">
             {field.view === "ground" && (
               <Ground
+                jobs={jobs}
                 online={field.online}
                 activeId={job.id}
                 sealedIds={field.packets.map((item) => item.jobId)}
                 fix={fix}
                 earned={earned}
-                onPick={(id) => {
-                  if (!field.online) return;
-                  field.setJob(id);
+                outbox={field.outbox}
+                onPick={(id) => field.setJob(id)}
+                onCreateParcel={(input) => {
+                  const id = field.createParcel(input);
+                  const created = useField.getState().customJobs.find((j) => j.id === id);
+                  if (created && field.online && auth.currentUser?.emailVerified) {
+                    void syncParcelToFirestore(auth.currentUser, created).catch(() => {});
+                  }
+                  return id;
                 }}
+                onFlushOutbox={field.flushOutbox}
+                onLockGnss={() => lockSite(field.setFix)}
+                onOpenGrounding={() => openAiDesk("maps")}
               />
             )}
             {field.view === "survey" && (
@@ -115,17 +234,28 @@ export function FieldApp() {
                 sealed={Boolean(packet)}
                 sealing={field.sealing}
                 sealError={field.sealError}
+                onOpenAiDesk={openAiDesk}
               />
             )}
             {field.view === "vault" && <Vault />}
-            {field.view === "atlas" && <AtlasDesk />}
+            {field.view === "atlas" && <AtlasDesk onOpenTriage={() => openAiDesk("triage")} />}
             {field.view === "brief" && <Brief />}
           </main>
         </div>
       </div>
 
-      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper lg:hidden">
-        <div className="grid grid-cols-5">
+      <FieldAIPanel
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        job={job}
+        walk={walk}
+        fix={fix}
+        online={field.online}
+        initialTab={aiTab}
+      />
+
+      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 border-t border-line bg-paper lg:hidden" aria-label="Mobile sections">
+        <div className="grid h-14 grid-cols-5">
           {NAV.map((item) => {
             const Icon = item.icon;
             const active = field.view === item.id;
@@ -133,11 +263,11 @@ export function FieldApp() {
               <button
                 key={item.id}
                 type="button"
-                className={`flex min-h-14 flex-col items-center justify-center gap-1 text-xs ${active ? "text-ink" : "text-sage"}`}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] whitespace-nowrap ${active ? "font-semibold text-ink" : "text-sage"}`}
                 onClick={() => field.setView(item.id)}
               >
-                <Icon className="size-5" strokeWidth={1.5} aria-hidden />
-                {item.label}
+                <Icon className="size-5" strokeWidth={active ? 2 : 1.5} aria-hidden />
+                <span>{item.label}</span>
               </button>
             );
           })}
@@ -173,10 +303,10 @@ function NavButton({
     <button
       type="button"
       onClick={onClick}
-      className={`flex min-h-11 items-center gap-3 px-3 text-left text-sm ${active ? "bg-paper-deep text-ink" : "text-sage"}`}
+      className={`flex min-h-11 items-center gap-3 px-3 text-left text-sm whitespace-nowrap ${active ? "bg-paper-deep font-medium text-ink" : "text-sage hover:text-ink"}`}
     >
-      <Icon className="size-4" strokeWidth={1.5} aria-hidden />
-      {item.label}
+      <Icon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden />
+      <span>{item.label}</span>
     </button>
   );
 }
@@ -192,61 +322,307 @@ function Seal({ className }: { className?: string }) {
 }
 
 function Ground({
+  jobs,
   online,
   activeId,
   sealedIds,
   fix,
   earned,
+  outbox,
   onPick,
+  onCreateParcel,
+  onFlushOutbox,
+  onLockGnss,
+  onOpenGrounding,
 }: {
+  jobs: Job[];
   online: boolean;
   activeId: string;
   sealedIds: string[];
   fix: Fix;
   earned: number;
+  outbox: ReturnType<typeof useField.getState>["outbox"];
   onPick: (id: string) => void;
+  onCreateParcel: ReturnType<typeof useField.getState>["createParcel"];
+  onFlushOutbox: () => void;
+  onLockGnss: () => void;
+  onOpenGrounding: () => void;
 }) {
+  const [mapSource, setMapSource] = useState<"google" | "offline">(online ? "google" : "offline");
+  const [intakeOpen, setIntakeOpen] = useState(false);
+  const [pinCoords, setPinCoords] = useState<{ mapX: number; mapY: number; lat: number; lon: number }>({
+    mapX: 0.48,
+    mapY: 0.36,
+    lat: 32.839,
+    lon: -97.095,
+  });
+  const [address, setAddress] = useState("");
+  const [roofArchetype, setRoofArchetype] = useState<"hip" | "gable" | "deck">("hip");
+  const [pitchRise, setPitchRise] = useState(6);
+  const [storyFt, setStoryFt] = useState(10);
+
+  const activeJob = jobs.find((j) => j.id === activeId) ?? jobs[0]!;
+  const queuedCount = outbox.filter((o) => o.status === "queued").length;
+
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(18rem,0.7fr)]">
-      <section className="border border-line bg-paper">
-        <div className="flex items-baseline justify-between gap-3 border-b border-line px-3 py-2">
-          <p className="eyebrow">Ground</p>
-          <p className="stat text-xs text-sage">Sample book · not live dispatch</p>
-        </div>
-        <PlatMap activeId={activeId} sealedIds={sealedIds} fix={fix} onPick={onPick} />
-      </section>
-      <section className="border border-line">
-        <div className="flex items-baseline justify-between border-b border-line px-3 py-2">
-          <p className="eyebrow">Offers</p>
-          <p className="stat text-xs">{money(earned)} sealed</p>
-        </div>
-        <ul>
-          {JOBS.map((job) => {
-            const sealed = sealedIds.includes(job.id);
-            return (
-              <li key={job.id} className="border-b border-line last:border-b-0">
-                <button
-                  type="button"
-                  disabled={!online}
-                  onClick={() => onPick(job.id)}
-                  className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left disabled:opacity-50"
-                >
-                  <span className="flex w-full items-baseline justify-between gap-3">
-                    <span className="stat text-xs">{job.code}</span>
-                    <span className="stat text-sm">{money(job.pay)}</span>
-                  </span>
-                  <span className="wordmark text-lg">{job.family}</span>
-                  <span className="text-sm text-sage">
-                    {job.address} · {job.distanceMi.toFixed(1)} mi · {job.roofClass}
-                  </span>
-                  <span className={`stamp ${sealed ? "text-verified" : "text-sage"}`}>{sealed ? "Sealed" : job.pitchLabel}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        {!online && <p className="px-3 py-3 text-sm text-sage">Go online to take a parcel. The book stays on this device.</p>}
-      </section>
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(19rem,0.7fr)]">
+      <div className="flex flex-col gap-4">
+        <section className="border border-line bg-paper">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <p className="eyebrow">
+              {mapSource === "google" ? "Ground · Google Maps Platform" : "Ground · WebGIS offline cache"}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMapSource("google")}
+                className={`min-h-8 border px-2 text-[11px] whitespace-nowrap ${mapSource === "google" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+              >
+                Google Maps Live
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapSource("offline")}
+                className={`min-h-8 border px-2 text-[11px] whitespace-nowrap ${mapSource === "offline" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+              >
+                Offline Vector WebGIS
+              </button>
+            </div>
+          </div>
+          {mapSource === "google" ? (
+            <GoogleFieldMap
+              online={online}
+              jobs={jobs}
+              activeId={activeId}
+              sealedIds={sealedIds}
+              fix={fix}
+              onPick={onPick}
+              onCreatePin={(coords) => {
+                setPinCoords(coords);
+                setIntakeOpen(true);
+              }}
+              onFallbackOffline={() => setMapSource("offline")}
+            />
+          ) : (
+            <PlatMap
+              jobs={jobs}
+              activeId={activeId}
+              sealedIds={sealedIds}
+              fix={fix}
+              onPick={onPick}
+              onRequestGnss={onLockGnss}
+              onCreatePin={(coords) => {
+                setPinCoords(coords);
+                setIntakeOpen(true);
+              }}
+            />
+          )}
+        </section>
+
+        {intakeOpen && (
+          <section className="border border-ink bg-elevated p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="eyebrow">Offline field parcel intake</p>
+              <button type="button" onClick={() => setIntakeOpen(false)} className="text-xs text-sage underline">
+                Cancel
+              </button>
+            </div>
+            <p className="stat mt-1 text-xs text-sage">
+              Pin {pinCoords.lat.toFixed(4)}, {pinCoords.lon.toFixed(4)}
+            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs text-sage sm:col-span-2">
+                Street address or parcel tag
+                <input
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="e.g. 412 Oak Ridge Ct"
+                  className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base text-ink"
+                />
+              </label>
+              <div>
+                <p className="text-xs text-sage">Roof archetype</p>
+                <div className="mt-1 grid grid-cols-3 gap-1">
+                  {(["hip", "gable", "deck"] as const).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => {
+                        setRoofArchetype(kind);
+                        if (kind === "deck") setPitchRise(0.25);
+                        else if (pitchRise < 1) setPitchRise(6);
+                      }}
+                      className={`min-h-11 border text-xs uppercase ${roofArchetype === kind ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+                    >
+                      {kind}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block text-xs text-sage">
+                  Pitch (:12)
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.25"
+                    max="14"
+                    value={pitchRise}
+                    onChange={(e) => setPitchRise(Number(e.target.value) || 6)}
+                    className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-2.5 text-base text-ink"
+                  />
+                </label>
+                <label className="block text-xs text-sage">
+                  Eave (ft)
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="6"
+                    max="35"
+                    value={storyFt}
+                    onChange={(e) => setStoryFt(Number(e.target.value) || 10)}
+                    className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-2.5 text-base text-ink"
+                  />
+                </label>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onCreateParcel({
+                  address,
+                  roofArchetype,
+                  pitchRise,
+                  storyFt,
+                  ...pinCoords,
+                });
+                setAddress("");
+                setIntakeOpen(false);
+              }}
+              className="mt-3 min-h-11 w-full bg-ink px-4 text-sm font-medium text-paper"
+            >
+              Create offline parcel &amp; start survey
+            </button>
+          </section>
+        )}
+
+        <section className="border border-line p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="eyebrow">Fieldwatch · active parcel advisories</p>
+            <div className="flex items-center gap-2">
+              <span className="stat text-xs text-sage">{activeJob.code}</span>
+              <button
+                type="button"
+                onClick={onOpenGrounding}
+                className="min-h-8 border border-line-strong bg-elevated px-2.5 text-[11px] font-medium text-ink"
+              >
+                Ground supplies &amp; routes
+              </button>
+            </div>
+          </div>
+          <p className="mt-1.5 text-sm text-ink">{activeJob.storm}</p>
+          {activeJob.hazards && activeJob.hazards.length > 0 && (
+            <ul className="mt-2 space-y-1 border-t border-line pt-2 text-xs text-oxblood">
+              {activeJob.hazards.map((hz) => (
+                <li key={hz} className="flex items-center gap-1.5">
+                  <ShieldAlert className="size-3.5 shrink-0" aria-hidden />
+                  <span>{hz}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      <div className="flex flex-col gap-4">
+        <DispatchLedgerChart jobs={jobs} sealedIds={sealedIds} outbox={outbox} />
+
+        {queuedCount > 0 && online && (
+          <button
+            type="button"
+            onClick={onFlushOutbox}
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 border border-ink bg-elevated px-3 text-sm font-medium text-ink"
+          >
+            <UploadCloud className="size-4" aria-hidden />
+            <span>Sync {queuedCount} queued offline record{queuedCount > 1 ? "s" : ""}</span>
+          </button>
+        )}
+
+        <section className="border border-line">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <p className="eyebrow">Parcels ({jobs.length})</p>
+            <div className="flex items-center gap-2">
+              <span className="stat text-xs">{money(earned)} sealed</span>
+              <button
+                type="button"
+                onClick={() => setIntakeOpen((v) => !v)}
+                className="inline-flex min-h-9 items-center gap-1 border border-line-strong bg-elevated px-2 text-xs whitespace-nowrap"
+              >
+                <Plus className="size-3.5" aria-hidden />
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+          <ul>
+            {jobs.map((job) => {
+              const sealed = sealedIds.includes(job.id);
+              const selected = job.id === activeId;
+              return (
+                <li key={job.id} className={`border-b border-line last:border-b-0 ${selected ? "bg-elevated" : ""}`}>
+                  <button
+                    type="button"
+                    onClick={() => onPick(job.id)}
+                    className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left"
+                  >
+                    <span className="flex w-full items-baseline justify-between gap-3">
+                      <span className="stat text-xs">{job.code}{job.isCustom ? " · FIELD" : ""}</span>
+                      <span className="stat text-sm">{money(job.pay)}</span>
+                    </span>
+                    <span className="wordmark text-lg">{job.family}</span>
+                    <span className="text-sm text-sage">
+                      {job.address} · {job.distanceMi.toFixed(1)} mi · {job.roofClass}
+                    </span>
+                    <span className={`stamp ${sealed ? "text-verified" : "text-sage"}`}>{sealed ? "Sealed" : job.pitchLabel}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {!online && (
+            <p className="border-t border-line px-3 py-2.5 text-xs text-sage">
+              Offline mode active: cached and custom parcels open normally and queue for relay.
+            </p>
+          )}
+        </section>
+
+        <section className="border border-line bg-elevated p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="eyebrow">Android device build</p>
+              <p className="mt-0.5 text-xs text-sage">Capacitor APK · v1.0.0 · GNSS &amp; Camera ready</p>
+            </div>
+            <span className="stat text-xs text-teal">3.7 MB</span>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <a
+              href="/api/download/apk"
+              download="fieldwright-spatial-instrument-v1.0.0.apk"
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 bg-ink px-3 text-xs font-medium text-paper"
+            >
+              <Smartphone className="size-4" aria-hidden />
+              <span>Download APK (.apk)</span>
+            </a>
+            <a
+              href="https://github.com/marcusdax/fieldwright-spatial-instrument/releases/download/v1.0.0-android/fieldwright-spatial-instrument-v1.0.0.apk"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-11 items-center justify-center border border-line-strong bg-paper px-3 text-xs text-ink"
+            >
+              GitHub Mirror
+            </a>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
@@ -256,24 +632,41 @@ function Survey({
   sealed,
   sealing,
   sealError,
+  onOpenAiDesk,
 }: {
   consented: boolean;
   sealed: boolean;
   sealing: boolean;
   sealError: string;
+  onOpenAiDesk: (tab: "triage" | "maps" | "voice" | "chat") => void;
 }) {
   const field = useField();
-  const job = jobById(field.activeJobId);
-  const walk = field.walks[job.id]!;
+  const job = jobById(field.activeJobId, field.customJobs);
+  const walk = field.walks[job.id] ?? {
+    frames: 0,
+    merged: false,
+    ocrConfirmed: false,
+    scaleFt: null,
+    sam: [],
+    plumb: 0.35,
+    pitchMeasuredDeg: null,
+    compassBearingDeg: null,
+    fieldNotes: "",
+    captures: [],
+    photos: [],
+  };
+  const photos = walk.photos ?? [];
   const fix = field.fixes[job.id] ?? { mode: "none" as const };
   const planes = livePlanes(job, walk);
   const findings = liveFindings(job, walk);
   const gateList = gates(job, walk, consented, fix);
-  const sheet = takeoff(job, walk);
+  const sheet = takeoff(job, walk, field.wasteOverride);
   const live = rig(field.head, field.delegate, field.stride, walk.frames);
+  const radarAxes = calibrationProfile(job, walk, consented, fix, field.head, field.delegate, field.stride);
   const head = HEADS.find((item) => item.id === field.head) ?? HEADS[0]!;
   const [walking, setWalking] = useState(false);
   const [eave, setEave] = useState("");
+  const [photoDrawerOpen, setPhotoDrawerOpen] = useState(false);
   const attitude = useAttitude();
 
   useEffect(() => {
@@ -285,7 +678,7 @@ function Survey({
     if (!walking) return;
     const timer = window.setInterval(() => {
       const state = useField.getState();
-      const current = jobById(state.activeJobId);
+      const current = jobById(state.activeJobId, state.customJobs);
       const steps = state.walks[current.id]?.frames ?? 0;
       if (!state.consented.includes(current.id) || steps >= current.frameTarget) {
         setWalking(false);
@@ -312,7 +705,17 @@ function Survey({
     label: field.confirmLabel,
     scale: () => field.acceptScale(Number(eave) || job.storyFt),
     site: () => lockSite(field.setFix),
-    seal: () => void field.seal(),
+    seal: () => {
+      void field.seal().then(() => {
+        const state = useField.getState();
+        const sealedPkt = state.packets.find((p) => p.jobId === job.id);
+        const curWalk = state.walks[job.id] ?? walk;
+        const curFix = state.fixes[job.id] ?? fix;
+        if (sealedPkt && state.online && auth.currentUser?.emailVerified) {
+          void syncPacketToFirestore(auth.currentUser, sealedPkt, curWalk.photos ?? [], job, curFix).catch(() => {});
+        }
+      });
+    },
     vault: () => field.setView("vault"),
   });
 
@@ -320,7 +723,7 @@ function Survey({
   const plumbDelta = roll == null ? walk.plumb : walk.plumb - roll * 0.05;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(18rem,0.75fr)]">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(19rem,0.75fr)]">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -328,12 +731,38 @@ function Survey({
             <h2 className="wordmark text-2xl">{job.address}</h2>
             <p className="text-sm text-sage">{job.roofClass} · {job.storm}</p>
           </div>
-          <div className="flex gap-2">
-            <button type="button" className={`stamp min-h-11 ${field.plan ? "" : "bg-ink text-paper"}`} onClick={() => field.setPlan(false)}>
-              Iso
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(["iso", "plan", "profile"] as StageViewMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`stamp min-h-11 px-3 ${field.stageMode === mode ? "bg-ink text-paper" : "bg-paper text-ink"}`}
+                onClick={() => field.setStageMode(mode)}
+              >
+                {mode === "iso" ? "Iso" : mode === "plan" ? "Plan" : "Profile"}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPhotoDrawerOpen(true)}
+              className="inline-flex min-h-11 items-center gap-1.5 border border-ink bg-elevated px-3 text-xs font-medium text-ink whitespace-nowrap"
+            >
+              <Images className="size-3.5" aria-hidden />
+              <span>Photos ({photos.length})</span>
             </button>
-            <button type="button" className={`stamp min-h-11 ${field.plan ? "bg-ink text-paper" : ""}`} onClick={() => field.setPlan(true)}>
-              Plan
+            <button
+              type="button"
+              onClick={() => onOpenAiDesk("triage")}
+              className="inline-flex min-h-11 items-center border border-line-strong bg-paper px-3 text-xs text-ink whitespace-nowrap"
+            >
+              Triage
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAiDesk("voice")}
+              className="inline-flex min-h-11 items-center border border-line-strong bg-paper px-3 text-xs text-ink whitespace-nowrap"
+            >
+              Voice
             </button>
           </div>
         </div>
@@ -345,7 +774,7 @@ function Survey({
             findings={findings}
             walk={walk}
             head={field.head}
-            plan={field.plan}
+            stageMode={field.stageMode}
             selected={field.selectedPlane}
             onSelect={field.setSelected}
             onSam={field.addSam}
@@ -358,32 +787,81 @@ function Survey({
               key={item.id}
               type="button"
               onClick={() => field.setHead(item.id)}
-              className={`min-h-11 border px-3 text-sm ${field.head === item.id ? "border-ink bg-ink text-paper" : "border-line-strong bg-elevated text-ink"}`}
+              className={`min-h-11 border px-3 text-sm whitespace-nowrap ${field.head === item.id ? "border-ink bg-ink text-paper" : "border-line-strong bg-elevated text-ink"}`}
             >
               {item.short}
             </button>
           ))}
         </div>
         <p className="text-sm text-sage">
-          {head.name}. {head.cite}. {field.head === "sam2" ? "Tap a plane to drop a prompt." : field.head === "obb" ? "Edges, not corners, carry the polygon." : field.head === "obm" ? "Dashed ring is the wall footprint inside the eave." : field.head === "gsplat" ? "Splats sit on the deterioration mask." : "Plane graph is the working surface."}
+          {head.name}. {head.cite}.{" "}
+          {field.head === "sam2"
+            ? "Tap a plane to drop a prompt."
+            : field.head === "obb"
+              ? "Edges, not corners, carry the polygon."
+              : field.head === "obm"
+                ? "Dashed ring is the wall footprint inside the eave."
+                : field.head === "gsplat"
+                  ? "Splats sit on the deterioration mask."
+                  : "Plane graph is the working surface."}
         </p>
 
         <div className="grid grid-cols-2 gap-px border border-line bg-line sm:grid-cols-4">
-          <Stat label="Pitch" value={`${job.pitchLabel} · ${sheet.pitchDeg.toFixed(1)}°`} />
+          <Stat label="Pitch" value={`${sheet.pitchLabel} · ${sheet.pitchDeg.toFixed(1)}°`} />
           <Stat label={sheet.calibrated ? "Squares" : "Squares, provisional"} value={sheet.squares.toFixed(2)} />
           <Stat label="Infer" value={`${live.inferMs} ms`} />
           <Stat label="Capture" value={`${live.captureFps} fps`} />
+        </div>
+
+        <PhoneCameraRig
+          job={job}
+          walk={walk}
+          fix={fix}
+          consented={consented}
+          onCapture={(thumb) => {
+            field.addCapture(thumb);
+            void digestHex(thumb.dataUrl).then((sha256) => {
+              const curWalk = useField.getState().walks[job.id] ?? walk;
+              const nextSeq = (curWalk.photos?.length ?? 0) + 1;
+              const photo = {
+                id: `ph-cam-${Date.now()}-${thumb.seq}`,
+                seq: nextSeq,
+                at: thumb.at,
+                source: (thumb.mode === "camera" ? "camera" : "plate") as "camera" | "plate",
+                filename: `${job.code.toLowerCase()}-rig-${thumb.seq}.jpg`,
+                caption: `${job.code} ${thumb.mode === "camera" ? "rear-lens frame" : "reticle stamp"} #${thumb.seq}`,
+                dataUrl: thumb.dataUrl,
+                sha256,
+                pitchDeg: thumb.pitchDeg,
+                bearingDeg: thumb.bearingDeg,
+                lat: fix.mode === "gnss" ? (fix.lat ?? job.lat) : job.lat,
+                lon: fix.mode === "gnss" ? (fix.lon ?? job.lon) : job.lon,
+                planeId: field.selectedPlane,
+              };
+              if (sealed) {
+                void field.appendPhotoToSealedPacket(photo);
+              } else {
+                field.addPhoto(photo);
+              }
+            });
+          }}
+          onLockPitch={field.lockClinometerPitch}
+        />
+
+        <div className="grid gap-3 xl:grid-cols-2">
+          <GateCalibrationRadar axes={radarAxes} />
+          <CaptureThermalCurve head={field.head} delegate={field.delegate} activeStride={field.stride} />
         </div>
       </div>
 
       <div className="flex flex-col gap-4">
         <section className="border border-line p-3">
-          <p className="eyebrow">Next</p>
+          <p className="eyebrow">Next gate</p>
           <button
             type="button"
             disabled={primary.disabled}
             onClick={primary.run}
-            className="mt-3 min-h-11 w-full bg-ink px-4 text-sm font-medium text-paper disabled:opacity-40"
+            className="mt-3 min-h-12 w-full bg-ink px-4 text-sm font-medium text-paper disabled:opacity-40"
           >
             {primary.label}
           </button>
@@ -400,7 +878,7 @@ function Survey({
           {!sealed && open.length > 0 && walk.frames >= job.frameTarget && (
             <p className="mt-2 text-sm text-sage">Still open: {nextBlockers(gateList).join(", ")}.</p>
           )}
-          <p className="mt-3 text-xs text-sage">Tier {tierName(sealed, consented, walk.frames)}. Tier is a name. Confidence is a calibration.</p>
+          <p className="mt-3 text-xs text-sage">Tier {tierName(sealed, consented, walk.frames)}.</p>
         </section>
 
         <section className="border border-line px-3">
@@ -418,7 +896,7 @@ function Survey({
         </section>
 
         <section className="border border-line p-3">
-          <p className="eyebrow">Corrections</p>
+          <p className="eyebrow">Corrections &amp; field notes</p>
           <p className="mt-2 text-sm">
             Reader: <span className="stat">{walk.ocrConfirmed ? job.truthLabel : job.misread}</span>
           </p>
@@ -458,6 +936,17 @@ function Survey({
               Run ST-CoMerge
             </button>
           )}
+          <label className="mt-3 block text-sm" htmlFor="field-notes">
+            Offline field memo (hashed into ATTEST)
+            <textarea
+              id="field-notes"
+              rows={2}
+              value={walk.fieldNotes ?? ""}
+              onChange={(e) => field.setFieldNotes(e.target.value)}
+              placeholder="e.g. Soft decking near north ridge vent, homeowner signed gate scope."
+              className="mt-1 w-full border border-line-strong bg-paper p-2.5 text-sm"
+            />
+          </label>
         </section>
 
         <section className="border border-line">
@@ -468,20 +957,20 @@ function Survey({
             {planes
               .filter((plane) => !plane.ambiguous || walk.frames >= 4)
               .map((plane) => (
-              <li key={plane.id}>
-                <button
-                  type="button"
-                  onClick={() => field.setSelected(plane.id)}
-                  className={`flex w-full min-h-11 items-center justify-between gap-3 px-3 py-2 text-left ${field.selectedPlane === plane.id ? "bg-paper-deep" : ""}`}
-                >
-                  <span>
-                    <span className="block text-sm">{plane.name}</span>
-                    <span className="text-xs text-sage">{plane.locked ? `${plane.areaSqFt} sq ft nominal` : "Not locked"}</span>
-                  </span>
-                  <span className="stat text-xs">{plane.confidence.toFixed(2)}</span>
-                </button>
-              </li>
-            ))}
+                <li key={plane.id}>
+                  <button
+                    type="button"
+                    onClick={() => field.setSelected(plane.id)}
+                    className={`flex w-full min-h-11 items-center justify-between gap-3 px-3 py-2 text-left ${field.selectedPlane === plane.id ? "bg-paper-deep" : ""}`}
+                  >
+                    <span>
+                      <span className="block text-sm">{plane.name}</span>
+                      <span className="text-xs text-sage">{plane.locked ? `${plane.areaSqFt} sq ft nominal` : "Not locked"}</span>
+                    </span>
+                    <span className="stat text-xs">{plane.confidence.toFixed(2)}</span>
+                  </button>
+                </li>
+              ))}
           </ul>
         </section>
 
@@ -514,7 +1003,7 @@ function Survey({
         <section className="border border-line p-3">
           <p className="eyebrow">Capture budget</p>
           <p className="mt-2 text-sm text-sage">
-            Inference stays off the camera thread. Stride {live.inferEvery} keeps every {live.inferEvery === 1 ? "frame" : `${live.inferEvery}th frame`}. Thermal {live.thermal.toFixed(2)}. Dropped {live.dropped}. Queue {live.queue}.
+            Stride {live.inferEvery} keeps every {live.inferEvery === 1 ? "frame" : `${live.inferEvery}th frame`}. Thermal {live.thermal.toFixed(2)}. Dropped {live.dropped}. Queue {live.queue}.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {DELEGATES.map((item) => (
@@ -542,23 +1031,84 @@ function Survey({
             ))}
           </div>
           {live.thermal > 0.6 && (
-            <p className="mt-2 text-sm text-review">Widen the stride. The capture thread should drop frames before the queue cooks the device.</p>
+            <p className="mt-2 text-sm text-review">Widen the stride. The capture thread drops frames before the queue overheats the handset.</p>
           )}
         </section>
 
-        {findings.some((finding) => finding.visible) && (
-          <section className="border border-line px-3">
-            <p className="eyebrow py-2">Condition</p>
-            {findings.filter((finding) => finding.visible).map((finding) => (
-              <div key={finding.id} className="border-t border-line py-2">
-                <p className="text-sm">{finding.label}</p>
-                <p className="text-xs text-sage">{finding.detail}</p>
-                <p className="stat mt-1 text-xs">{finding.confidence.toFixed(2)} calibrated</p>
-              </div>
-            ))}
-          </section>
-        )}
+        <section className="border border-line px-3">
+          <div className="flex items-center justify-between gap-2 py-2">
+            <p className="eyebrow">Condition &amp; voice findings</p>
+            <button
+              type="button"
+              onClick={() => onOpenAiDesk("voice")}
+              className="inline-flex min-h-8 items-center gap-1 border border-line-strong bg-elevated px-2 text-[11px] text-ink"
+            >
+              <Mic className="size-3" aria-hidden />
+              <span>Voice Memo</span>
+            </button>
+          </div>
+          {findings.filter((finding) => finding.visible).length === 0 ? (
+            <p className="border-t border-line py-2.5 text-xs text-sage">
+              Walk perimeter frames or record a Voice Memo to attach calibrated defect findings.
+            </p>
+          ) : (
+            findings
+              .filter((finding) => finding.visible)
+              .map((finding) => {
+                const isVoice = finding.id.startsWith("vf-");
+                return (
+                  <div key={finding.id} className="border-t border-line py-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-sm">
+                        {finding.label}
+                        {isVoice && (
+                          <span className="ml-1.5 border border-teal px-1 py-0.5 font-mono text-[10px] text-teal">
+                            VOICE JSON
+                          </span>
+                        )}
+                      </p>
+                      {isVoice && !sealed && (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${finding.label}`}
+                          onClick={() => field.removeVoiceFinding(finding.id)}
+                          className="p-1 text-sage hover:text-oxblood"
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-sage">{finding.detail}</p>
+                    <p className="stat mt-1 text-xs">{finding.confidence.toFixed(2)} calibrated</p>
+                  </div>
+                );
+              })
+          )}
+        </section>
       </div>
+
+      <PhotoDrawer
+        open={photoDrawerOpen}
+        onClose={() => setPhotoDrawerOpen(false)}
+        job={job}
+        walk={walk}
+        fix={fix}
+        sealed={sealed}
+        selectedPlane={field.selectedPlane}
+        onAddPhoto={field.addPhoto}
+        onAppendSealedPhoto={async (photo) => {
+          await field.appendPhotoToSealedPacket(photo);
+          const state = useField.getState();
+          const updatedPkt = state.packets.find((p) => p.jobId === job.id);
+          const curWalk = state.walks[job.id] ?? walk;
+          const curFix = state.fixes[job.id] ?? fix;
+          if (updatedPkt && state.online && auth.currentUser?.emailVerified) {
+            void syncPacketToFirestore(auth.currentUser, updatedPkt, curWalk.photos ?? [], job, curFix).catch(() => {});
+          }
+        }}
+        onUpdateCaption={field.updatePhotoCaption}
+        onRemovePhoto={field.removePhoto}
+      />
     </div>
   );
 }
@@ -661,82 +1211,258 @@ function Vault() {
   const field = useField();
   const [openId, setOpenId] = useState<string | null>(field.packets[0]?.id ?? null);
   const [note, setNote] = useState("");
+  const [tamperNote, setTamperNote] = useState("");
+  const [exportingBulk, setExportingBulk] = useState(false);
+  const [bulkNote, setBulkNote] = useState("");
+
+  const queuedItems = field.outbox.filter((o) => o.status === "queued");
+  const jobs = allJobs(field.customJobs);
+
+  const handleBulkExport = async () => {
+    if (field.packets.length === 0 || exportingBulk) return;
+    setExportingBulk(true);
+    setBulkNote("");
+    try {
+      const archive = await buildBulkVaultArchive({
+        packets: field.packets,
+        jobs,
+        walks: field.walks,
+        fixes: field.fixes,
+        unitCostPerSquare: field.unitCostPerSquare,
+        wasteOverride: field.wasteOverride,
+      });
+      downloadBlobFile(archive.filename, archive.blob);
+      setBulkNote(`Bundled ${field.packets.length} packet(s) and ${archive.fileCount} offline files into ${archive.filename}.`);
+    } catch (err) {
+      setBulkNote(err instanceof Error ? err.message : "Failed to bundle vault archive.");
+    } finally {
+      setExportingBulk(false);
+    }
+  };
 
   return (
-    <section>
-      <p className="eyebrow">Vault</p>
-      <h2 className="wordmark mt-1 text-3xl">Sealed packets</h2>
-      <p className="mt-2 max-w-xl text-sm text-sage">
-        SHA-256 chain, RFC-style Merkle over the record hashes. A seal can be questioned. A record is not rewritten.
-      </p>
-      {field.packets.length === 0 ? (
-        <p className="mt-6 border border-line px-3 py-6 text-sm">Nothing sealed. A survey has to clear every gate first.</p>
-      ) : (
-        <ul className="mt-4 border border-line">
-          {field.packets.map((packet) => {
-            const open = openId === packet.id;
-            return (
-              <li key={packet.id} className="border-b border-line last:border-b-0">
-                <button type="button" className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left" onClick={() => setOpenId(open ? null : packet.id)}>
-                  <span className="flex w-full items-baseline justify-between gap-3">
-                    <span className="stat text-xs">{packet.code}</span>
-                    <span className="stamp text-verified">{packet.tier}</span>
-                  </span>
-                  <span className="wordmark text-xl">{packet.address}</span>
-                  <span className="stat text-xs text-sage break-all">{packet.merkle}</span>
-                </button>
-                {open && (
-                  <div className="border-t border-line px-3 py-3">
-                    <p className="text-sm">
-                      {packet.squares.toFixed(2)} squares · {packet.pitch} · {packet.material}
-                    </p>
-                    <ol className="mt-3">
-                      {packet.records.map((record) => (
-                        <li key={record.seq} className="border-t border-line py-2">
-                          <p className="stat text-xs">
-                            {record.seq} {record.kind}
-                          </p>
-                          <p className="stat text-xs break-all text-sage">{record.hash}</p>
-                        </li>
-                      ))}
-                    </ol>
-                    <button
-                      type="button"
-                      className="mt-3 min-h-11 w-full border border-ink px-3 text-sm"
-                      onClick={() => {
-                        void verifyChain(packet.records).then((result) => setNote(`${packet.code}: ${result.reason}`));
-                      }}
-                    >
-                      Verify chain
-                    </button>
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(18rem,0.7fr)]">
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="eyebrow">Vault · AUCTUM custody</p>
+            <h2 className="wordmark mt-1 text-3xl">Sealed packets</h2>
+          </div>
+          {field.packets.length > 0 && (
+            <button
+              type="button"
+              disabled={exportingBulk}
+              onClick={() => void handleBulkExport()}
+              className="inline-flex min-h-11 items-center gap-2 bg-ink px-4 text-xs font-medium text-paper disabled:opacity-40"
+            >
+              <FolderArchive className="size-4" aria-hidden />
+              <span>{exportingBulk ? "Bundling archive..." : `Bulk Export All (${field.packets.length}) .zip`}</span>
+            </button>
+          )}
+        </div>
+        <p className="mt-2 max-w-xl text-sm text-sage">
+          SHA-256 chain, RFC-style Merkle over the record hashes. Bundle every sealed Evidence JSON, STAC GeoJSON feature collection, Takeoff CSV, and geotagged photo manifest into one offline ZIP archive.
+        </p>
+        {bulkNote && <p className="stat mt-2 text-xs text-verified">{bulkNote}</p>}
+        {field.packets.length === 0 ? (
+          <p className="mt-6 border border-line px-3 py-6 text-sm">Nothing sealed. A survey has to clear every gate first.</p>
+        ) : (
+          <ul className="mt-4 border border-line">
+            {field.packets.map((packet) => {
+              const open = openId === packet.id;
+              const job = jobById(packet.jobId, field.customJobs);
+              const walk = field.walks[job.id] ?? {
+                frames: 0,
+                merged: false,
+                ocrConfirmed: false,
+                scaleFt: null,
+                sam: [],
+                plumb: 0.35,
+                photos: [],
+              };
+              const fix = field.fixes[job.id] ?? { mode: "none" as const };
+              const photoCount = (walk.photos ?? []).length;
+
+              return (
+                <li key={packet.id} className="border-b border-line last:border-b-0">
+                  <button
+                    type="button"
+                    className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left"
+                    onClick={() => setOpenId(open ? null : packet.id)}
+                  >
+                    <span className="flex w-full items-baseline justify-between gap-3">
+                      <span className="stat text-xs">
+                        {packet.code} · {packet.records.length} records{photoCount > 0 ? ` · ${photoCount} photo${photoCount === 1 ? "" : "s"}` : ""}
+                      </span>
+                      <span className="stamp text-verified">{packet.tier}</span>
+                    </span>
+                    <span className="wordmark text-xl">{packet.address}</span>
+                    <span className="stat break-all text-xs text-sage">{packet.merkle}</span>
+                  </button>
+                  {open && (
+                    <div className="border-t border-line px-3 py-3">
+                      <p className="text-sm">
+                        {packet.squares.toFixed(2)} squares · {packet.pitch} · {packet.material}
+                      </p>
+                      <ol className="mt-3">
+                        {packet.records.map((record) => (
+                          <li key={record.seq} className="border-t border-line py-2">
+                            <p className="stat text-xs">
+                              {record.seq} {record.kind}
+                              {record.kind === "PHOTO" && record.body.filename
+                                ? ` · ${String(record.body.filename)} (${Number(record.body.lat ?? 0).toFixed(4)}, ${Number(record.body.lon ?? 0).toFixed(4)})`
+                                : ""}
+                              {record.kind === "VOICE_FINDING" && record.body.label
+                                ? ` · [${String(record.body.planeId ?? "roof")}] ${String(record.body.label)} (${String(record.body.severity ?? "minor").toUpperCase()})`
+                                : ""}
+                            </p>
+                            {record.kind === "PHOTO" && Boolean(record.body.caption) && (
+                              <p className="text-xs text-ink">{String(record.body.caption)}</p>
+                            )}
+                            {record.kind === "VOICE_FINDING" && Boolean(record.body.detail) && (
+                              <p className="text-xs text-ink">{String(record.body.detail)}</p>
+                            )}
+                            <p className="stat break-all text-xs text-sage">{record.hash}</p>
+                          </li>
+                        ))}
+                      </ol>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          className="min-h-11 border border-ink px-3 text-sm font-medium"
+                          onClick={() => {
+                            void verifyChain(packet.records).then((result) => {
+                              setTamperNote("");
+                              setNote(`${packet.code}: ${result.reason}`);
+                            });
+                          }}
+                        >
+                          Verify chain
+                        </button>
+                        <button
+                          type="button"
+                          className="min-h-11 border border-oxblood px-3 text-sm text-oxblood"
+                          onClick={() => {
+                            void simulateTamperCheck(packet.records).then((result) => {
+                              setTamperNote(`Tamper drill (${packet.code}): ${result.reason}`);
+                            });
+                          }}
+                        >
+                          Simulate tamper drill
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
+                          onClick={() =>
+                            downloadTextFile(
+                              `${packet.code.toLowerCase()}-evidence.json`,
+                              buildEvidenceBundle(packet, job, walk, fix),
+                              "application/json",
+                            )
+                          }
+                        >
+                          <Download className="size-3.5" aria-hidden />
+                          <span>Export Evidence JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
+                          onClick={() =>
+                            downloadTextFile(
+                              `${packet.code.toLowerCase()}-stac.geojson`,
+                              buildStacGeoJson(packet, job, fix),
+                              "application/geo+json",
+                            )
+                          }
+                        >
+                          <Download className="size-3.5" aria-hidden />
+                          <span>Export STAC GeoJSON</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {note && <p className="mt-3 stat text-sm text-verified">{note}</p>}
+        {tamperNote && <p className="mt-2 stat text-sm text-oxblood">{tamperNote}</p>}
+        {field.verifyNote && <p className="mt-2 text-sm text-sage">{field.verifyNote}</p>}
+      </section>
+
+      <aside className="flex flex-col gap-4">
+        <AuthSyncCard />
+
+        <section className="border border-line p-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <p className="eyebrow">Offline sync outbox</p>
+            <span className="stat text-xs text-sage">{queuedItems.length} queued</span>
+          </div>
+          <p className="mt-2 text-xs text-sage">
+            Packets sealed in cellular dead zones wait in device storage until connectivity returns.
+          </p>
+          {queuedItems.length > 0 && (
+            <button
+              type="button"
+              disabled={!field.online}
+              onClick={field.flushOutbox}
+              className="mt-3 min-h-11 w-full bg-ink px-3 text-sm text-paper disabled:opacity-40"
+            >
+              {field.online ? `Flush ${queuedItems.length} to Atlas relay` : "Offline · waiting for signal"}
+            </button>
+          )}
+          {field.outbox.length === 0 ? (
+            <p className="mt-4 border-t border-line pt-3 text-xs text-sage">Outbox empty.</p>
+          ) : (
+            <ul className="mt-3 border-t border-line">
+              {field.outbox.map((item) => (
+                <li key={item.id} className="border-b border-line py-2.5 last:border-b-0">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="stat text-xs">
+                      {item.jobCode} · {item.kind.toUpperCase()}
+                    </span>
+                    <span className={`stamp ${item.status === "synced" ? "text-verified" : "text-review"}`}>
+                      {item.status === "synced" ? "Synced" : "Queued"}
+                    </span>
                   </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {note && <p className="mt-3 text-sm">{note}</p>}
-      {field.verifyNote && <p className="mt-2 text-sm text-sage">{field.verifyNote}</p>}
-    </section>
+                  <p className="mt-1 text-xs text-sage">{item.summary}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </aside>
+    </div>
   );
 }
 
-function AtlasDesk() {
+function AtlasDesk({ onOpenTriage }: { onOpenTriage: () => void }) {
   const field = useField();
-  const job = jobById(field.activeJobId);
-  const walk = field.walks[job.id]!;
-  const sheet = takeoff(job, walk);
+  const job = jobById(field.activeJobId, field.customJobs);
+  const walk = field.walks[job.id] ?? {
+    frames: 0,
+    merged: false,
+    ocrConfirmed: false,
+    scaleFt: null,
+    sam: [],
+    plumb: 0.35,
+    photos: [],
+  };
+  const planes = livePlanes(job, walk);
+  const sheet = takeoff(job, walk, field.wasteOverride);
   const packet = field.packets.find((item) => item.jobId === job.id);
+  const estMaterialCost = sheet.orderSquares * field.unitCostPerSquare;
 
   const rows = [
     ["Roof class", job.roofClass],
-    ["Pitch", `${job.pitchLabel} · ${sheet.pitchDeg.toFixed(1)}°`],
+    ["Pitch", `${sheet.pitchLabel} · ${sheet.pitchDeg.toFixed(1)}°`],
     ["Area", sheet.calibrated ? `${Math.round(sheet.areaSqFt)} sq ft` : `${Math.round(sheet.areaSqFt)} sq ft provisional`],
     ["Squares", sheet.squares.toFixed(2)],
     ["Waste", `${Math.round(sheet.waste * 100)}%`],
     ["Order", `${sheet.orderSquares.toFixed(2)} squares`],
     ["Bundles", sheet.bundles == null ? "Membrane, not bundled" : String(sheet.bundles)],
+    ["Material est.", `${money(estMaterialCost)} @ ${money(field.unitCostPerSquare)}/sq`],
     ["Ridge", feet(sheet.ridgeLf)],
     ["Hip", feet(sheet.hipLf)],
     ["Eave", feet(sheet.eaveLf)],
@@ -745,47 +1471,154 @@ function AtlasDesk() {
   ];
 
   return (
-    <section>
-      <p className="eyebrow">Atlas desk</p>
-      <h2 className="wordmark mt-1 text-3xl">Takeoff</h2>
-      <p className="mt-2 max-w-xl text-sm text-sage">
-        Same hairline dossier the Atlas estimate desk expects. This files a draft. It is not a bid and it does not leave the device.
-      </p>
-      <div className="mt-4 border border-line">
-        <div className="border-b border-line bg-paper-warm px-3 py-3">
-          <p className="stat text-xs">{job.code}</p>
-          <p className="wordmark text-2xl">{job.address}</p>
-          <p className="text-sm text-sage">{job.place}</p>
-        </div>
-        <table className="w-full text-left text-sm">
-          <tbody>
-            {rows.map(([label, value]) => (
-              <tr key={label} className="border-b border-line last:border-b-0">
-                <th className="w-28 px-3 py-2 text-xs font-medium text-sage">{label}</th>
-                <td className="px-3 py-2">{value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="border-t border-oxblood bg-paper px-3 py-3">
-          {packet ? (
-            <>
-              <p className="stat text-xs break-all">Seal {packet.merkle.slice(0, 24)}</p>
-              <button
-                type="button"
-                disabled={packet.atlasFiled}
-                onClick={() => field.fileAtlas(packet.id)}
-                className="mt-3 min-h-11 w-full bg-ink px-3 text-sm text-paper disabled:opacity-50"
-              >
-                {packet.atlasFiled ? "Filed on the Atlas desk" : "File Atlas draft"}
-              </button>
-            </>
-          ) : (
-            <p className="text-sm text-sage">Seal the packet before it can sit on the Atlas desk.</p>
-          )}
+    <div className="space-y-4">
+      <div className="no-print grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)]">
+        <section>
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="eyebrow">Atlas desk</p>
+              <h2 className="wordmark mt-1 text-3xl">Takeoff</h2>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenTriage}
+              className="min-h-11 border border-ink bg-elevated px-3 text-xs font-medium text-ink"
+            >
+              Evaluate Triage Rubric
+            </button>
+          </div>
+          <p className="mt-2 max-w-xl text-sm text-sage">
+            Same hairline dossier the Atlas estimate desk expects. Adjust waste or unit cost on site, export CSV, generate client PDF reports, or queue the draft offline.
+          </p>
+          <div className="mt-4 border border-line">
+            <div className="border-b border-line bg-paper-warm px-3 py-3">
+              <p className="stat text-xs">{job.code}</p>
+              <p className="wordmark text-2xl">{job.address}</p>
+              <p className="text-sm text-sage">{job.place}</p>
+            </div>
+            <table className="w-full text-left text-sm">
+              <tbody>
+                {rows.map(([label, value]) => (
+                  <tr key={label} className="border-b border-line last:border-b-0">
+                    <th className="w-32 px-3 py-2 text-xs font-medium text-sage">{label}</th>
+                    <td className="stat px-3 py-2">{value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="border-t border-oxblood bg-paper px-3 py-3">
+              {packet ? (
+                <div className="space-y-2">
+                  <p className="stat break-all text-xs">Seal {packet.merkle.slice(0, 24)}</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={packet.atlasFiled}
+                      onClick={() => {
+                        field.fileAtlas(packet.id);
+                        const updated = useField.getState().packets.find((p) => p.id === packet.id);
+                        const curFix = field.fixes[job.id] ?? { mode: "none" as const };
+                        if (updated && field.online && auth.currentUser?.emailVerified) {
+                          void syncPacketToFirestore(auth.currentUser, updated, walk.photos ?? [], job, curFix).catch(() => {});
+                        }
+                      }}
+                      className="min-h-11 bg-ink px-3 text-sm text-paper disabled:opacity-50"
+                    >
+                      {packet.atlasFiled
+                        ? field.online
+                          ? "Filed on Atlas desk"
+                          : "Queued in offline outbox"
+                        : field.online
+                          ? "File Atlas draft"
+                          : "Queue Atlas draft offline"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextFile(
+                          `${job.code.toLowerCase()}-takeoff.csv`,
+                          buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
+                          "text/csv;charset=utf-8",
+                        )
+                      }
+                      className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
+                    >
+                      <Download className="size-3.5" aria-hidden />
+                      <span>Export CSV</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-sage">Seal the packet before filing to Atlas.</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile(
+                        `${job.code.toLowerCase()}-provisional-takeoff.csv`,
+                        buildTakeoffCsv(job, walk, field.unitCostPerSquare, field.wasteOverride),
+                        "text/csv;charset=utf-8",
+                      )
+                    }
+                    className="inline-flex min-h-10 items-center gap-1.5 border border-line-strong px-3 text-xs"
+                  >
+                    <Download className="size-3.5" aria-hidden />
+                    <span>Export provisional CSV</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <div className="flex flex-col gap-4">
+          <TakeoffBreakdownChart planes={planes} sheet={sheet} />
+
+          <section className="border border-line p-3">
+            <p className="eyebrow">Field estimate parameters</p>
+            <p className="mt-2 text-xs text-sage">Waste allowance</p>
+            <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+              {[0.06, 0.08, 0.12, 0.15].map((w) => {
+                const active = Math.abs(sheet.waste - w) < 0.005;
+                return (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => field.setWasteOverride(w)}
+                    className={`min-h-11 border text-xs ${active ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+                  >
+                    {Math.round(w * 100)}%
+                  </button>
+                );
+              })}
+            </div>
+            <label className="mt-3 block text-xs text-sage" htmlFor="unit-cost">
+              Installed material allowance ($ / square)
+              <input
+                id="unit-cost"
+                type="number"
+                min={20}
+                max={2000}
+                value={field.unitCostPerSquare}
+                onChange={(e) => field.setUnitCost(Number(e.target.value) || 145)}
+                className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base text-ink"
+              />
+            </label>
+          </section>
         </div>
       </div>
-    </section>
+
+      <AtlasPdfReportPanel
+        key={job.id}
+        job={job}
+        walk={walk}
+        fix={field.fixes[job.id] ?? { mode: "none" }}
+        packet={packet}
+        unitCostPerSquare={field.unitCostPerSquare}
+        wasteOverride={field.wasteOverride}
+        defaultInspector={auth.currentUser?.displayName || auth.currentUser?.email || "Fieldwright Survey Unit"}
+      />
+    </div>
   );
 }
 
@@ -793,31 +1626,13 @@ function Brief() {
   const field = useField();
   const live = rig(field.head, field.delegate, field.stride, field.walks[field.activeJobId]?.frames ?? 0);
   return (
-    <section className="max-w-3xl">
-      <p className="eyebrow">Brief</p>
-      <h2 className="wordmark mt-1 text-3xl">What this instrument will and will not do</h2>
-      <div className="mt-4 space-y-3 text-sm">
-        <p>Fieldwright still sells defensible evidence, not a ride. Consent, then frames, then a hash chain. Money and the record stay separate. This sample book does not transmit video, faces, plates, or a live payment.</p>
-        <p>The spatial pass is for roof and structure work that used to be a flat photo set. A walk keeps keyframes and a pose trail. Planes, edges, footprint, a promptable mask, a material stamp, and a splat field are heads on one capture budget. The camera thread targets 30 fps and drops to 18 when the thermal estimate crosses 0.66. Inference runs every {live.inferEvery} frame at {live.inferMs} ms on {field.delegate.toUpperCase()}.</p>
-        <p>On the Android rig this maps to CameraX <span className="stat">STRATEGY_KEEP_ONLY_LATEST</span>, a dedicated inference dispatcher, NNAPI or a DSP delegate with a CPU fallback, and a stride that widens when the skin temperature rises. INT8 is the default. A full model is not shipped in this preview.</p>
-      </div>
-
-      <h3 className="wordmark mt-8 text-xl">Where the functions came from</h3>
-      <ul className="mt-3 space-y-3 text-sm">
-        {SOURCES.map((source) => (
-          <li key={source.href} className="border-t border-line pt-3">
-            <a className="underline decoration-line-strong underline-offset-2" href={source.href}>
-              {source.title}
-            </a>
-            <p className="mt-1 text-sage">{source.use}</p>
-          </li>
-        ))}
-      </ul>
-
-      <button type="button" className="mt-8 min-h-11 border border-oxblood px-4 text-sm text-oxblood" onClick={field.resetBook}>
-        Reset sample book
-      </button>
-    </section>
+    <FieldManualSection
+      inferEvery={live.inferEvery}
+      inferMs={live.inferMs}
+      delegate={field.delegate}
+      sources={SOURCES}
+      onResetBook={field.resetBook}
+    />
   );
 }
 
