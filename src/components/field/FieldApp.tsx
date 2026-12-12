@@ -5,6 +5,7 @@ import {
   ClipboardList,
   Download,
   FolderArchive,
+  History,
   Images,
   Landmark,
   Mail,
@@ -81,6 +82,9 @@ import { PlatMap } from "@/components/field/PlatMap";
 import { PWAInstallButton } from "@/components/field/PWAInstallButton";
 import { RoofStage } from "@/components/field/RoofStage";
 import { SettingsAccountDrawer } from "@/components/field/SettingsAccountDrawer";
+import { SurfaceQuickPicker } from "@/components/field/SurfacePicker";
+import { VaultAuditDrawer } from "@/components/field/VaultAuditDrawer";
+import { SURFACE_THEMES } from "@/field/surfaces";
 
 const NAV: { id: ViewId; label: string; icon: typeof Map }[] = [
   { id: "ground", label: "Ground", icon: Map },
@@ -157,24 +161,27 @@ export function FieldApp() {
     setSettingsOpen(true);
   };
 
+  const activeSurface = SURFACE_THEMES.find((t) => t.id === field.surfaceTheme);
+  const darkRail = Boolean(activeSurface?.railDark) && !field.sunlight;
+
   return (
-    <div className="min-h-dvh bg-paper text-ink">
+    <div className="fw-canvas min-h-dvh text-ink">
       <div className="mx-auto flex min-h-dvh w-full max-w-[1600px] lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
-        <aside className="hidden border-r border-line lg:flex lg:flex-col">
-          <Brand />
+        <aside className={`fw-rail hidden border-r border-line lg:flex lg:flex-col ${darkRail ? "fw-rail-dark" : ""}`}>
+          <Brand dark={darkRail} />
           <nav className="flex flex-col gap-1 px-3 py-4" aria-label="Primary sections">
             {NAV.map((item) => (
-              <NavButton key={item.id} item={item} active={field.view === item.id} onClick={() => field.setView(item.id)} />
+              <NavButton key={item.id} item={item} active={field.view === item.id} dark={darkRail} onClick={() => field.setView(item.id)} />
             ))}
           </nav>
-          <div className="mt-auto space-y-3 border-t border-line px-4 py-4">
+          <div className={`mt-auto space-y-3 border-t px-4 py-4 ${darkRail ? "border-paper/20" : "border-line"}`}>
             <div>
               <p className="eyebrow">Today</p>
-              <p className="stat mt-1 text-lg">{money(earned)}</p>
-              <p className="mt-1 text-xs text-sage">Demonstration ledger · on-device vault</p>
+              <p className={`stat mt-1 text-lg ${darkRail ? "text-paper" : "text-ink"}`}>{money(earned)}</p>
+              <p className={`mt-1 text-xs ${darkRail ? "text-paper/75" : "text-sage"}`}>Demonstration ledger · on-device vault</p>
             </div>
             {queuedCount > 0 && (
-              <div className="border border-line-strong bg-elevated p-2.5">
+              <div className="border border-line-strong bg-elevated p-2.5 text-ink">
                 <p className="stat text-xs text-review">{queuedCount} queued offline</p>
                 {field.online && (
                   <button
@@ -210,7 +217,7 @@ export function FieldApp() {
         </aside>
 
         <div className="flex min-w-0 flex-col">
-          <header className="sticky top-0 z-10 flex min-h-[52px] items-center justify-between gap-2 border-b border-line bg-paper px-3 py-2 sm:px-4">
+          <header className="sticky top-0 z-10 flex min-h-[52px] items-center justify-between gap-2 border-b border-line bg-paper/90 px-3 py-2 backdrop-blur-xs sm:px-4">
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="lg:hidden">
                 <Seal className="size-8 text-ink" />
@@ -238,6 +245,7 @@ export function FieldApp() {
                 {queuedEmailCount > 0 && <span className="stat text-review">({queuedEmailCount})</span>}
               </button>
               <PWAInstallButton />
+              <SurfaceQuickPicker />
               <button
                 type="button"
                 aria-label={field.sunlight ? "Switch to archival paper contrast" : "Switch to high-contrast sunlight mode"}
@@ -249,7 +257,7 @@ export function FieldApp() {
               </button>
               <button
                 type="button"
-                className="inline-flex min-h-11 items-center gap-1.5 border border-line-strong px-2.5 text-xs whitespace-nowrap shrink-0"
+                className="inline-flex min-h-11 items-center gap-1.5 border border-line-strong bg-paper px-2.5 text-xs whitespace-nowrap shrink-0"
                 onClick={() => field.setOnline(!field.online)}
               >
                 <span className={`stat ${field.online ? "text-verified" : "text-review"}`}>
@@ -361,13 +369,13 @@ export function FieldApp() {
   );
 }
 
-function Brand() {
+function Brand({ dark }: { dark?: boolean }) {
   return (
-    <div className="flex items-center gap-3 border-b border-line px-4 py-4">
-      <Seal className="size-10 text-ink" />
+    <div className={`flex items-center gap-3 border-b px-4 py-4 ${dark ? "border-paper/20" : "border-line"}`}>
+      <Seal className={`size-10 ${dark ? "text-paper" : "text-ink"}`} />
       <div>
         <p className="eyebrow">Odasi</p>
-        <p className="wordmark text-2xl">Fieldwright</p>
+        <p className={`wordmark text-2xl ${dark ? "text-paper" : "text-ink"}`}>Fieldwright</p>
       </div>
     </div>
   );
@@ -376,10 +384,12 @@ function Brand() {
 function NavButton({
   item,
   active,
+  dark,
   onClick,
 }: {
   item: (typeof NAV)[number];
   active: boolean;
+  dark?: boolean;
   onClick: () => void;
 }) {
   const Icon = item.icon;
@@ -387,7 +397,15 @@ function NavButton({
     <button
       type="button"
       onClick={onClick}
-      className={`flex min-h-11 items-center gap-3 px-3 text-left text-sm whitespace-nowrap ${active ? "bg-paper-deep font-medium text-ink" : "text-sage hover:text-ink"}`}
+      className={`flex min-h-11 items-center gap-3 px-3 text-left text-sm whitespace-nowrap ${
+        dark
+          ? active
+            ? "bg-paper font-medium text-ink"
+            : "text-paper/80 hover:bg-paper/10 hover:text-paper"
+          : active
+            ? "bg-paper-deep font-medium text-ink"
+            : "text-sage hover:text-ink"
+      }`}
     >
       <Icon className="size-4 shrink-0" strokeWidth={1.5} aria-hidden />
       <span>{item.label}</span>
@@ -841,7 +859,24 @@ function Survey({
         const curWalk = state.walks[job.id] ?? walk;
         const curFix = state.fixes[job.id] ?? fix;
         if (sealedPkt && state.online && auth.currentUser?.emailVerified) {
-          void syncPacketToFirestore(auth.currentUser, sealedPkt, curWalk.photos ?? [], job, curFix).catch(() => {});
+          void syncPacketToFirestore(auth.currentUser, sealedPkt, curWalk.photos ?? [], job, curFix)
+            .then(() => {
+              void useField.getState().recordAuditEvent({
+                kind: "cloud_synced",
+                packetId: sealedPkt.id,
+                jobId: job.id,
+                jobCode: job.code,
+                address: job.address,
+                syncState: "synced",
+                syncedAt: new Date().toISOString(),
+                summary: "Mirrored sealed packet & geotagged evidence to Firestore vault",
+                detail: `Merkle root ${sealedPkt.merkle.slice(0, 16)}... confirmed in cloud ledger.`,
+                prevMerkle: sealedPkt.merkle,
+                nextMerkle: sealedPkt.merkle,
+                recordCount: sealedPkt.records.length,
+              });
+            })
+            .catch(() => {});
         }
       });
     },
@@ -993,7 +1028,12 @@ function Survey({
         />
 
         <div className="grid gap-3 xl:grid-cols-2">
-          <GateCalibrationRadar axes={radarAxes} />
+          <GateCalibrationRadar
+            axes={radarAxes}
+            walking={walking}
+            frames={walk.frames}
+            frameTarget={job.frameTarget}
+          />
           <CaptureThermalCurve head={field.head} delegate={field.delegate} activeStride={field.stride} />
         </div>
       </div>
@@ -1319,7 +1359,24 @@ function Survey({
           const curWalk = state.walks[job.id] ?? walk;
           const curFix = state.fixes[job.id] ?? fix;
           if (updatedPkt && state.online && auth.currentUser?.emailVerified) {
-            void syncPacketToFirestore(auth.currentUser, updatedPkt, curWalk.photos ?? [], job, curFix).catch(() => {});
+            void syncPacketToFirestore(auth.currentUser, updatedPkt, curWalk.photos ?? [], job, curFix)
+              .then(() => {
+                void useField.getState().recordAuditEvent({
+                  kind: "cloud_synced",
+                  packetId: updatedPkt.id,
+                  jobId: job.id,
+                  jobCode: job.code,
+                  address: job.address,
+                  syncState: "synced",
+                  syncedAt: new Date().toISOString(),
+                  summary: "Synced appended photo plate to Firestore packet vault",
+                  detail: `Rotated Merkle root ${updatedPkt.merkle.slice(0, 16)}... persisted to cloud.`,
+                  prevMerkle: updatedPkt.merkle,
+                  nextMerkle: updatedPkt.merkle,
+                  recordCount: updatedPkt.records.length,
+                });
+              })
+              .catch(() => {});
           }
         }}
         onUpdateCaption={field.updatePhotoCaption}
@@ -1434,6 +1491,8 @@ function Vault({
   const [tamperNote, setTamperNote] = useState("");
   const [exportingBulk, setExportingBulk] = useState(false);
   const [bulkNote, setBulkNote] = useState("");
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditPacketFilter, setAuditPacketFilter] = useState<string | "all">("all");
 
   // Smooth verification animations + haptic simulation state
   const [verifyPacketId, setVerifyPacketId] = useState<string | null>(null);
@@ -1447,6 +1506,7 @@ function Vault({
   const soundEnabled = field.integrationSettings.hapticSoundEnabled;
 
   const runAnimatedVerify = async (packetId: string, packetCode: string, records: typeof field.packets[number]["records"]) => {
+    const pkt = field.packets.find((p) => p.id === packetId);
     setVerifyPacketId(packetId);
     setVerifyStatus("scanning");
     setFailedSeq(null);
@@ -1466,15 +1526,46 @@ function Vault({
       setVerifyStatus("verified");
       setHapticBadge(triggerHaptic("success", soundEnabled));
       setNote(`${packetCode}: ${result.reason}`);
+      if (pkt) {
+        void field.recordAuditEvent({
+          kind: "chain_verified",
+          packetId: pkt.id,
+          jobId: pkt.jobId,
+          jobCode: pkt.code,
+          address: pkt.address,
+          syncState: "n/a",
+          summary: `Verified ${pkt.records.length} SHA-256 chain records & Merkle root`,
+          detail: result.reason,
+          prevMerkle: pkt.merkle,
+          nextMerkle: pkt.merkle,
+          recordCount: pkt.records.length,
+        });
+      }
     } else {
       setVerifyStatus("tampered");
       setFailedSeq(result.failedSeq ?? null);
       setHapticBadge(triggerHaptic("tamper", soundEnabled));
       setTamperNote(`${packetCode}: ${result.reason}`);
+      if (pkt) {
+        void field.recordAuditEvent({
+          kind: "tamper_drill",
+          packetId: pkt.id,
+          jobId: pkt.jobId,
+          jobCode: pkt.code,
+          address: pkt.address,
+          syncState: "n/a",
+          summary: `Chain verification mismatch detected on seq #${result.failedSeq ?? "?"}`,
+          detail: result.reason,
+          prevMerkle: pkt.merkle,
+          nextMerkle: pkt.merkle,
+          recordCount: pkt.records.length,
+        });
+      }
     }
   };
 
   const runAnimatedTamperDrill = async (packetId: string, packetCode: string, records: typeof field.packets[number]["records"]) => {
+    const pkt = field.packets.find((p) => p.id === packetId);
     setVerifyPacketId(packetId);
     setVerifyStatus("scanning");
     setFailedSeq(null);
@@ -1493,6 +1584,21 @@ function Vault({
     setFailedSeq(result.failedSeq ?? records[Math.min(1, records.length - 1)]?.seq ?? null);
     setHapticBadge(triggerHaptic("tamper", soundEnabled));
     setTamperNote(`Tamper drill (${packetCode}): ${result.reason}`);
+    if (pkt) {
+      void field.recordAuditEvent({
+        kind: "tamper_drill",
+        packetId: pkt.id,
+        jobId: pkt.jobId,
+        jobCode: pkt.code,
+        address: pkt.address,
+        syncState: "n/a",
+        summary: `Tamper drill flagged mutated hash at seq #${result.failedSeq ?? 2}`,
+        detail: result.reason,
+        prevMerkle: pkt.merkle,
+        nextMerkle: pkt.merkle,
+        recordCount: pkt.records.length,
+      });
+    }
   };
 
   const handleBulkExport = async () => {
@@ -1511,6 +1617,22 @@ function Vault({
       downloadBlobFile(archive.filename, archive.blob);
       setHapticBadge(triggerHaptic("success", soundEnabled));
       setBulkNote(`Bundled ${field.packets.length} packet(s) and ${archive.fileCount} offline files into ${archive.filename}.`);
+      const lead = field.packets[0];
+      if (lead) {
+        void field.recordAuditEvent({
+          kind: "bundle_exported",
+          packetId: lead.id,
+          jobId: lead.jobId,
+          jobCode: field.packets.length > 1 ? `VAULT (${field.packets.length})` : lead.code,
+          address: lead.address,
+          syncState: "n/a",
+          summary: `Exported bulk offline ZIP archive (${archive.fileCount} files)`,
+          detail: archive.filename,
+          prevMerkle: lead.merkle,
+          nextMerkle: lead.merkle,
+          recordCount: lead.records.length,
+        });
+      }
     } catch (err) {
       setBulkNote(err instanceof Error ? err.message : "Failed to bundle vault archive.");
     } finally {
@@ -1526,17 +1648,30 @@ function Vault({
             <p className="eyebrow">Vault · AUCTUM custody</p>
             <h2 className="wordmark mt-1 text-3xl">Sealed packets</h2>
           </div>
-          {field.packets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={exportingBulk}
-              onClick={() => void handleBulkExport()}
-              className="inline-flex min-h-11 items-center gap-2 bg-ink px-4 text-xs font-medium text-paper disabled:opacity-40"
+              onClick={() => {
+                setAuditPacketFilter("all");
+                setAuditOpen(true);
+              }}
+              className="inline-flex min-h-11 items-center gap-2 border border-line-strong bg-elevated px-3.5 text-xs font-medium text-ink"
             >
-              <FolderArchive className="size-4" aria-hidden />
-              <span>{exportingBulk ? "Bundling archive..." : `Bulk Export All (${field.packets.length}) .zip`}</span>
+              <History className="size-4 text-teal" aria-hidden />
+              <span>Audit History ({field.auditLog.length})</span>
             </button>
-          )}
+            {field.packets.length > 0 && (
+              <button
+                type="button"
+                disabled={exportingBulk}
+                onClick={() => void handleBulkExport()}
+                className="inline-flex min-h-11 items-center gap-2 bg-ink px-4 text-xs font-medium text-paper disabled:opacity-40"
+              >
+                <FolderArchive className="size-4" aria-hidden />
+                <span>{exportingBulk ? "Bundling archive..." : `Bulk Export All (${field.packets.length}) .zip`}</span>
+              </button>
+            )}
+          </div>
         </div>
         <p className="mt-2 max-w-xl text-sm text-sage">
           SHA-256 chain, RFC-style Merkle over the record hashes. Bundle every sealed Evidence JSON, STAC GeoJSON feature collection, Takeoff CSV, and geotagged photo manifest into one offline ZIP archive.
@@ -1695,13 +1830,27 @@ function Vault({
                         <button
                           type="button"
                           className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
-                          onClick={() =>
+                          onClick={() => {
+                            const filename = `${packet.code.toLowerCase()}-evidence.json`;
                             downloadTextFile(
-                              `${packet.code.toLowerCase()}-evidence.json`,
+                              filename,
                               buildEvidenceBundle(packet, job, walk, fix),
                               "application/json",
-                            )
-                          }
+                            );
+                            void field.recordAuditEvent({
+                              kind: "bundle_exported",
+                              packetId: packet.id,
+                              jobId: packet.jobId,
+                              jobCode: packet.code,
+                              address: packet.address,
+                              syncState: "n/a",
+                              summary: "Exported signed Evidence JSON bundle",
+                              detail: filename,
+                              prevMerkle: packet.merkle,
+                              nextMerkle: packet.merkle,
+                              recordCount: packet.records.length,
+                            });
+                          }}
                         >
                           <Download className="size-3.5" aria-hidden />
                           <span>Export Evidence JSON</span>
@@ -1709,16 +1858,41 @@ function Vault({
                         <button
                           type="button"
                           className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-line-strong bg-elevated px-3 text-sm"
-                          onClick={() =>
+                          onClick={() => {
+                            const filename = `${packet.code.toLowerCase()}-stac.geojson`;
                             downloadTextFile(
-                              `${packet.code.toLowerCase()}-stac.geojson`,
+                              filename,
                               buildStacGeoJson(packet, job, fix),
                               "application/geo+json",
-                            )
-                          }
+                            );
+                            void field.recordAuditEvent({
+                              kind: "bundle_exported",
+                              packetId: packet.id,
+                              jobId: packet.jobId,
+                              jobCode: packet.code,
+                              address: packet.address,
+                              syncState: "n/a",
+                              summary: "Exported STAC GeoJSON feature collection",
+                              detail: filename,
+                              prevMerkle: packet.merkle,
+                              nextMerkle: packet.merkle,
+                              recordCount: packet.records.length,
+                            });
+                          }}
                         >
                           <Download className="size-3.5" aria-hidden />
                           <span>Export STAC GeoJSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex min-h-11 items-center justify-center gap-1.5 border border-teal bg-paper px-3 text-sm text-teal sm:col-span-2"
+                          onClick={() => {
+                            setAuditPacketFilter(packet.id);
+                            setAuditOpen(true);
+                          }}
+                        >
+                          <History className="size-3.5" aria-hidden />
+                          <span>View Packet Audit Trail</span>
                         </button>
                       </div>
                     </div>
@@ -1775,6 +1949,14 @@ function Vault({
           )}
         </section>
       </aside>
+
+      <VaultAuditDrawer
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        entries={field.auditLog}
+        packets={field.packets}
+        initialPacketId={auditPacketFilter}
+      />
     </div>
   );
 }
@@ -1898,7 +2080,24 @@ function AtlasDesk({
                             const updated = useField.getState().packets.find((p) => p.id === packet.id);
                             const curFix = field.fixes[job.id] ?? { mode: "none" as const };
                             if (updated && field.online && auth.currentUser?.emailVerified) {
-                              void syncPacketToFirestore(auth.currentUser, updated, walk.photos ?? [], job, curFix).catch(() => {});
+                              void syncPacketToFirestore(auth.currentUser, updated, walk.photos ?? [], job, curFix)
+                                .then(() => {
+                                  void useField.getState().recordAuditEvent({
+                                    kind: "cloud_synced",
+                                    packetId: updated.id,
+                                    jobId: updated.jobId,
+                                    jobCode: updated.code,
+                                    address: updated.address,
+                                    syncState: "synced",
+                                    syncedAt: new Date().toISOString(),
+                                    summary: "Confirmed Atlas filing in Firestore ledger",
+                                    detail: `Merkle root ${updated.merkle.slice(0, 16)}...`,
+                                    prevMerkle: updated.merkle,
+                                    nextMerkle: updated.merkle,
+                                    recordCount: updated.records.length,
+                                  });
+                                })
+                                .catch(() => {});
                             }
                           }}
                           className="min-h-11 bg-ink px-3 text-sm text-paper disabled:opacity-50"

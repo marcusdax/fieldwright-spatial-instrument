@@ -27,6 +27,23 @@ import {
   type VoiceFinding,
   type Walk,
 } from "@/field/model";
+import { applySurfaceTheme, isValidSurfaceTheme, type SurfaceThemeId } from "@/field/surfaces";
+import {
+  createAuditEntry,
+  type AuditEventKind,
+  type AuditSyncState,
+  type CryptographicAuditEntry,
+} from "@/field/auditHistory";
+import {
+  buildSampleGeoTiffBuffer,
+  clearOrthoLayersFromIdb,
+  deleteOrthoLayerFromIdb,
+  ingestGeoTiffBuffer,
+  loadOrthoLayersFromIdb,
+  saveOrthoLayerToIdb,
+  type AerialDefectMarker,
+  type DroneOrthoLayer,
+} from "@/field/geotiff";
 
 export type Packet = {
   id: string;
@@ -52,6 +69,7 @@ export type Packet = {
 type Persisted = {
   online: boolean;
   sunlight: boolean;
+  surfaceTheme: SurfaceThemeId;
   view: ViewId;
   activeJobId: string;
   customJobs: Job[];
@@ -73,6 +91,10 @@ type Persisted = {
   emailOutbox: QueuedEmail[];
   formTemplates: FormTemplate[];
   formSubmissions: FormSubmission[];
+  auditLog: CryptographicAuditEntry[];
+  activeOrthoId: string | null;
+  orthoVisible: boolean;
+  orthoOpacity: number;
 };
 
 const KEY = "fieldwright-spatial-v2";
@@ -88,6 +110,7 @@ function seedFixes(): Record<string, Fix> {
 const initial: Persisted = {
   online: typeof navigator !== "undefined" ? navigator.onLine : true,
   sunlight: false,
+  surfaceTheme: "linen",
   view: "ground",
   activeJobId: JOBS[0]!.id,
   customJobs: [],
@@ -109,6 +132,10 @@ const initial: Persisted = {
   emailOutbox: [],
   formTemplates: DEFAULT_FORM_TEMPLATES,
   formSubmissions: [],
+  auditLog: [],
+  activeOrthoId: null,
+  orthoVisible: true,
+  orthoOpacity: 0.88,
 };
 
 type FieldState = Persisted & {
@@ -117,11 +144,15 @@ type FieldState = Persisted & {
   sealError: string;
   verifyNote: string;
   flushingEmails: boolean;
+  orthoLayers: DroneOrthoLayer[];
+  orthoIngesting: boolean;
+  orthoError: string;
   hydrate: () => void;
   setView: (view: ViewId) => void;
   setJob: (id: string) => void;
   setOnline: (online: boolean) => void;
   setSunlight: (sunlight: boolean) => void;
+  setSurfaceTheme: (theme: SurfaceThemeId) => void;
   createParcel: (input: {
     address: string;
     roofArchetype: "hip" | "gable" | "deck";
@@ -171,6 +202,30 @@ type FieldState = Persisted & {
   importFormTemplates: (templates: FormTemplate[]) => void;
   deleteFormTemplate: (templateId: string) => void;
   saveFormSubmission: (submission: FormSubmission) => void;
+  recordAuditEvent: (input: {
+    kind: AuditEventKind;
+    packetId: string;
+    jobId: string;
+    jobCode: string;
+    address: string;
+    syncState: AuditSyncState;
+    summary: string;
+    detail: string;
+    syncedAt?: string | null;
+    prevMerkle?: string | null;
+    nextMerkle?: string | null;
+    recordCount: number;
+  }) => Promise<void>;
+  ingestOrthoFile: (file: File) => Promise<DroneOrthoLayer | null>;
+  loadSampleDroneGeoTiff: () => Promise<DroneOrthoLayer | null>;
+  selectOrthoLayer: (id: string | null) => void;
+  setOrthoVisible: (visible: boolean) => void;
+  setOrthoOpacity: (opacity: number) => void;
+  removeOrthoLayer: (id: string) => void;
+  addOrthoDefectMarker: (
+    orthoId: string,
+    marker: Omit<AerialDefectMarker, "id" | "code" | "source">,
+  ) => void;
   resetBook: () => void;
 };
 
@@ -184,6 +239,7 @@ function persist(state: FieldState) {
   const data: Persisted = {
     online: state.online,
     sunlight: state.sunlight,
+    surfaceTheme: state.surfaceTheme,
     view: state.view,
     activeJobId: state.activeJobId,
     customJobs: state.customJobs,
@@ -205,6 +261,10 @@ function persist(state: FieldState) {
     emailOutbox: state.emailOutbox,
     formTemplates: state.formTemplates,
     formSubmissions: state.formSubmissions,
+    auditLog: state.auditLog.slice(0, 160),
+    activeOrthoId: state.activeOrthoId,
+    orthoVisible: state.orthoVisible,
+    orthoOpacity: state.orthoOpacity,
   };
   try {
     window.localStorage.setItem(KEY, JSON.stringify(data));
@@ -237,41 +297,59 @@ export const useField = create<FieldState>((set, get) => ({
   sealError: "",
   verifyNote: "",
   flushingEmails: false,
+  orthoLayers: [],
+  orthoIngesting: false,
+  orthoError: "",
   hydrate: () => {
     if (typeof window === "undefined" || get().hydrated) return;
     try {
       const raw = window.localStorage.getItem(KEY) ?? window.localStorage.getItem("fieldwright-spatial-v1");
       if (!raw) {
+        applySurfaceTheme(initial.surfaceTheme);
         set({ hydrated: true, online: navigator.onLine });
-        return;
+      } else {
+        const saved = JSON.parse(raw) as Partial<Persisted>;
+        const sunlight = Boolean(saved.sunlight);
+        const surfaceTheme = isValidSurfaceTheme(saved.surfaceTheme) ? saved.surfaceTheme : initial.surfaceTheme;
+        applySunlightClass(sunlight);
+        applySurfaceTheme(surfaceTheme);
+        const customJobs = Array.isArray(saved.customJobs) ? saved.customJobs : [];
+        const seededWalks = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, emptyWalk()]));
+        const mergedWalks: Record<string, Walk> = { ...seededWalks };
+        for (const [k, v] of Object.entries(saved.walks ?? {})) {
+          mergedWalks[k] = { ...emptyWalk(), ...v };
+        }
+        const seededFixes = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, { mode: "none" as const }]));
+        set({
+          ...initial,
+          ...saved,
+          surfaceTheme,
+          customJobs,
+          walks: mergedWalks,
+          fixes: { ...seededFixes, ...saved.fixes },
+          outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
+          userCompanyProfile: { ...DEFAULT_USER_COMPANY_PROFILE, ...(saved.userCompanyProfile ?? {}) },
+          integrationSettings: { ...DEFAULT_INTEGRATION_SETTINGS, ...(saved.integrationSettings ?? {}) },
+          emailOutbox: Array.isArray(saved.emailOutbox) ? saved.emailOutbox : [],
+          formTemplates:
+            Array.isArray(saved.formTemplates) && saved.formTemplates.length > 0
+              ? saved.formTemplates
+              : DEFAULT_FORM_TEMPLATES,
+          formSubmissions: Array.isArray(saved.formSubmissions) ? saved.formSubmissions : [],
+          auditLog: Array.isArray(saved.auditLog) ? saved.auditLog : [],
+          activeOrthoId: saved.activeOrthoId ?? null,
+          orthoVisible: saved.orthoVisible ?? true,
+          orthoOpacity: typeof saved.orthoOpacity === "number" ? saved.orthoOpacity : 0.88,
+          stageMode: saved.stageMode ?? (saved.plan ? "plan" : "iso"),
+          hydrated: true,
+        });
       }
-      const saved = JSON.parse(raw) as Partial<Persisted>;
-      const sunlight = Boolean(saved.sunlight);
-      applySunlightClass(sunlight);
-      const customJobs = Array.isArray(saved.customJobs) ? saved.customJobs : [];
-      const seededWalks = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, emptyWalk()]));
-      const mergedWalks: Record<string, Walk> = { ...seededWalks };
-      for (const [k, v] of Object.entries(saved.walks ?? {})) {
-        mergedWalks[k] = { ...emptyWalk(), ...v };
-      }
-      const seededFixes = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, { mode: "none" as const }]));
-      set({
-        ...initial,
-        ...saved,
-        customJobs,
-        walks: mergedWalks,
-        fixes: { ...seededFixes, ...saved.fixes },
-        outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
-        userCompanyProfile: { ...DEFAULT_USER_COMPANY_PROFILE, ...(saved.userCompanyProfile ?? {}) },
-        integrationSettings: { ...DEFAULT_INTEGRATION_SETTINGS, ...(saved.integrationSettings ?? {}) },
-        emailOutbox: Array.isArray(saved.emailOutbox) ? saved.emailOutbox : [],
-        formTemplates:
-          Array.isArray(saved.formTemplates) && saved.formTemplates.length > 0
-            ? saved.formTemplates
-            : DEFAULT_FORM_TEMPLATES,
-        formSubmissions: Array.isArray(saved.formSubmissions) ? saved.formSubmissions : [],
-        stageMode: saved.stageMode ?? (saved.plan ? "plan" : "iso"),
-        hydrated: true,
+      // Hydrate offline GeoTIFF orthomosaics asynchronously from IndexedDB
+      void loadOrthoLayersFromIdb().then((layers) => {
+        if (layers.length === 0) return;
+        const currentActive = get().activeOrthoId;
+        const validActive = currentActive && layers.some((l) => l.id === currentActive) ? currentActive : layers[0]!.id;
+        set({ orthoLayers: layers, activeOrthoId: validActive });
       });
     } catch {
       set({ hydrated: true });
@@ -300,6 +378,11 @@ export const useField = create<FieldState>((set, get) => ({
   setSunlight: (sunlight) => {
     applySunlightClass(sunlight);
     set({ sunlight });
+    persist(get());
+  },
+  setSurfaceTheme: (surfaceTheme) => {
+    applySurfaceTheme(surfaceTheme);
+    set({ surfaceTheme });
     persist(get());
   },
   createParcel: (input) => {
@@ -454,15 +537,46 @@ export const useField = create<FieldState>((set, get) => ({
       merkle: nextMerkle,
     };
 
+    const prevAudit = get().auditLog[0] ?? null;
+    const isOnline = get().online;
+    const auditEntry = await createAuditEntry(prevAudit, {
+      at: photo.at,
+      syncedAt: isOnline ? photo.at : null,
+      kind: "photo_appended",
+      packetId: existingPacket.id,
+      jobId: job.id,
+      jobCode: job.code,
+      address: job.address,
+      onlineAtEvent: isOnline,
+      syncState: isOnline ? "synced" : "queued",
+      summary: `Appended ${photo.filename} (seq #${photoRec.seq})`,
+      detail: `SHA-256 photo plate hashed into sealed chain (${photo.sha256.slice(0, 12)}...).`,
+      prevMerkle: existingPacket.merkle,
+      nextMerkle,
+      recordCount: nextRecords.length,
+    });
+
+    const appendOutbox: OutboxItem = {
+      id: `obx-photo-${photo.id}`,
+      kind: "seal",
+      jobCode: job.code,
+      createdAt: photo.at,
+      bytes: photo.filename.length + 512,
+      status: isOnline ? "synced" : "queued",
+      summary: `Photo #${photoRec.seq} appended · ${nextMerkle.slice(0, 12)}`,
+    };
+
     set({
       walks: {
-        ...state.walks,
+        ...get().walks,
         [job.id]: {
           ...walk,
           photos: nextPhotos,
         },
       },
-      packets: state.packets.map((p) => (p.id === existingPacket.id ? updatedPacket : p)),
+      packets: get().packets.map((p) => (p.id === existingPacket.id ? updatedPacket : p)),
+      outbox: [appendOutbox, ...get().outbox],
+      auditLog: [auditEntry, ...get().auditLog].slice(0, 160),
     });
     persist(get());
   },
@@ -745,9 +859,29 @@ export const useField = create<FieldState>((set, get) => ({
         status: state.online ? "synced" : "queued",
         summary: `${packet.squares.toFixed(2)} sq · ${packet.merkle.slice(0, 12)}`,
       };
+      const prevAudit = get().auditLog[0] ?? null;
+      const sealAudit = await createAuditEntry(prevAudit, {
+        at,
+        syncedAt: state.online ? at : null,
+        kind: "packet_sealed",
+        packetId: packet.id,
+        jobId: job.id,
+        jobCode: job.code,
+        address: job.address,
+        onlineAtEvent: state.online,
+        syncState: state.online ? "synced" : "queued",
+        summary: `Sealed ${packet.records.length} records (${packet.squares.toFixed(2)} sq)`,
+        detail: state.online
+          ? "Packet sealed with SHA-256 chain and dispatched immediately."
+          : "Sealed offline in dead zone; queued locally until connectivity returns.",
+        prevMerkle: null,
+        nextMerkle: packet.merkle,
+        recordCount: packet.records.length,
+      });
       set({
         packets: [packet, ...get().packets],
         outbox: [outboxEntry, ...get().outbox],
+        auditLog: [sealAudit, ...get().auditLog].slice(0, 160),
         sealing: false,
         view: "vault",
       });
@@ -779,14 +913,52 @@ export const useField = create<FieldState>((set, get) => ({
       outbox: outboxEntry ? [outboxEntry, ...state.outbox] : state.outbox,
     });
     persist(get());
+    if (target) {
+      void get().recordAuditEvent({
+        kind: "atlas_filed",
+        packetId: target.id,
+        jobId: target.jobId,
+        jobCode: target.code,
+        address: target.address,
+        syncState: state.online ? "synced" : "queued",
+        syncedAt: state.online ? at : null,
+        summary: state.online ? "Filed takeoff dossier to Atlas desk" : "Queued Atlas filing offline",
+        detail: `${target.squares.toFixed(2)} sq · ${target.material} · ${target.pitch}`,
+        prevMerkle: target.merkle,
+        nextMerkle: target.merkle,
+        recordCount: target.records.length,
+      });
+    }
   },
   flushOutbox: () => {
     const state = get();
     if (!state.online) return;
+    const queued = state.outbox.filter((item) => item.status === "queued");
+    const syncedAt = new Date().toISOString();
     set({
       outbox: state.outbox.map((item) => ({ ...item, status: "synced" })),
     });
     persist(get());
+    for (const item of queued) {
+      const matched =
+        state.packets.find((p) => p.code === item.jobCode) ??
+        state.packets[0] ??
+        null;
+      void get().recordAuditEvent({
+        kind: "sync_flushed",
+        packetId: matched?.id ?? item.id,
+        jobId: matched?.jobId ?? item.jobCode.toLowerCase(),
+        jobCode: item.jobCode,
+        address: matched?.address ?? "Queued field packet",
+        syncState: "synced",
+        syncedAt,
+        summary: `Flushed offline ${item.kind} item to Atlas relay`,
+        detail: `${item.summary} (${item.bytes} bytes)`,
+        prevMerkle: matched?.merkle ?? null,
+        nextMerkle: matched?.merkle ?? null,
+        recordCount: matched?.records.length ?? 0,
+      });
+    }
   },
   setVerifyNote: (note) => set({ verifyNote: note }),
   updateUserCompanyProfile: (patch) => {
@@ -946,12 +1118,127 @@ export const useField = create<FieldState>((set, get) => ({
     set({ formSubmissions: next.slice(0, 60) });
     persist(get());
   },
+  recordAuditEvent: async (input) => {
+    const prevAudit = get().auditLog[0] ?? null;
+    const entry = await createAuditEntry(prevAudit, {
+      ...input,
+      onlineAtEvent: get().online,
+    });
+    set({
+      auditLog: [entry, ...get().auditLog].slice(0, 160),
+    });
+    persist(get());
+  },
+  ingestOrthoFile: async (file) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    set({ orthoIngesting: true, orthoError: "" });
+    try {
+      const buffer = await file.arrayBuffer();
+      const layer = await ingestGeoTiffBuffer(buffer, file.name, job);
+      await saveOrthoLayerToIdb(layer);
+      set({
+        orthoLayers: [layer, ...get().orthoLayers].slice(0, 8),
+        activeOrthoId: layer.id,
+        orthoVisible: true,
+        orthoIngesting: false,
+      });
+      persist(get());
+
+      const sealedPacket = get().packets.find((p) => p.jobId === job.id);
+      if (sealedPacket) {
+        void get().recordAuditEvent({
+          kind: "ortho_ingested",
+          packetId: sealedPacket.id,
+          jobId: job.id,
+          jobCode: job.code,
+          address: job.address,
+          syncState: get().online ? "synced" : "offline_local",
+          syncedAt: get().online ? new Date().toISOString() : null,
+          summary: `Linked GeoTIFF ${layer.filename} (${layer.gsdCmPerPx} cm/px)`,
+          detail: `${layer.sourceWidth}×${layer.sourceHeight} px · ${layer.crsLabel} · SHA-256 ${layer.sha256.slice(0, 12)}...`,
+          prevMerkle: sealedPacket.merkle,
+          nextMerkle: sealedPacket.merkle,
+          recordCount: sealedPacket.records.length,
+        });
+      }
+      return layer;
+    } catch (err) {
+      set({
+        orthoIngesting: false,
+        orthoError:
+          err instanceof Error
+            ? `GeoTIFF decode error: ${err.message}`
+            : "Unable to parse GeoTIFF orthomosaic file.",
+      });
+      return null;
+    }
+  },
+  loadSampleDroneGeoTiff: async () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const buffer = buildSampleGeoTiffBuffer(job);
+    const file = new File([buffer], `${job.code.toLowerCase()}-drone-ortho.tif`, {
+      type: "image/tiff",
+    });
+    return get().ingestOrthoFile(file);
+  },
+  selectOrthoLayer: (activeOrthoId) => {
+    set({ activeOrthoId });
+    persist(get());
+  },
+  setOrthoVisible: (orthoVisible) => {
+    set({ orthoVisible });
+    persist(get());
+  },
+  setOrthoOpacity: (orthoOpacity) => {
+    set({ orthoOpacity: Math.max(0.15, Math.min(1, orthoOpacity)) });
+    persist(get());
+  },
+  removeOrthoLayer: (id) => {
+    void deleteOrthoLayerFromIdb(id);
+    const remaining = get().orthoLayers.filter((l) => l.id !== id);
+    const nextActive = get().activeOrthoId === id ? (remaining[0]?.id ?? null) : get().activeOrthoId;
+    set({ orthoLayers: remaining, activeOrthoId: nextActive });
+    persist(get());
+  },
+  addOrthoDefectMarker: (orthoId, markerInput) => {
+    const target = get().orthoLayers.find((l) => l.id === orthoId);
+    if (!target) return;
+    const nextIdx = target.defects.length + 1;
+    const marker: AerialDefectMarker = {
+      ...markerInput,
+      id: `adf-${Date.now().toString(36)}-${nextIdx}`,
+      code: `D${nextIdx}`,
+      source: "operator_pin",
+    };
+    const updated: DroneOrthoLayer = {
+      ...target,
+      defects: [...target.defects, marker],
+    };
+    void saveOrthoLayerToIdb(updated);
+    set({
+      orthoLayers: get().orthoLayers.map((l) => (l.id === orthoId ? updated : l)),
+    });
+  },
   resetBook: () => {
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(KEY);
       window.localStorage.removeItem("fieldwright-spatial-v1");
     }
+    void clearOrthoLayersFromIdb();
     applySunlightClass(false);
-    set({ ...initial, hydrated: true, sealing: false, sealError: "", verifyNote: "", flushingEmails: false });
+    applySurfaceTheme(initial.surfaceTheme);
+    set({
+      ...initial,
+      hydrated: true,
+      sealing: false,
+      sealError: "",
+      verifyNote: "",
+      flushingEmails: false,
+      orthoLayers: [],
+      orthoIngesting: false,
+      orthoError: "",
+    });
   },
 }));

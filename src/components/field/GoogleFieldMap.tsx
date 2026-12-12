@@ -12,7 +12,10 @@ import {
   useMapsLibrary,
 } from "@vis.gl/react-google-maps";
 import { AlertTriangle, CloudRain, ExternalLink, Flame, Map as MapIcon, Plus, RefreshCw, Satellite } from "lucide-react";
+import { GeoTiffOrthoBar } from "@/components/field/GeoTiffOrthoBar";
+import { lonLatToPlatNorm, type AerialDefectMarker, type DroneOrthoLayer } from "@/field/geotiff";
 import type { Fix, Job } from "@/field/model";
+import { useField } from "@/field/store";
 import { createGoogleThermalTileUrl, type MapLayerMode } from "@/field/thermalMap";
 
 const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
@@ -90,6 +93,40 @@ function ParcelMarker({
   );
 }
 
+function OrthoDefectMarker({
+  defect,
+  selected,
+  onSelect,
+}: {
+  defect: AerialDefectMarker;
+  selected: boolean;
+  onSelect: (defect: AerialDefectMarker, marker: AdvancedMarkerInstance) => void;
+}) {
+  const [markerRef, marker] = useAdvancedMarkerRef();
+  const background =
+    defect.severity === "severe" ? "#8c2f22" : defect.severity === "moderate" ? "#9b6400" : "#1a6666";
+
+  return (
+    <AdvancedMarker
+      ref={markerRef}
+      position={{ lat: defect.lat, lng: defect.lon }}
+      title={`${defect.code} · ${defect.label}`}
+      zIndex={selected ? 1400 : 1150}
+      onClick={() => {
+        if (marker) onSelect(defect, marker);
+      }}
+    >
+      <Pin
+        background={background}
+        borderColor="#fff9eb"
+        glyphColor="#fff9eb"
+        glyphText={defect.code}
+        scale={selected ? 1.12 : 0.88}
+      />
+    </AdvancedMarker>
+  );
+}
+
 function MapsInner({
   jobs,
   activeId,
@@ -110,10 +147,14 @@ function MapsInner({
   const mapsLib = useMapsLibrary("maps");
   const coreLib = useMapsLibrary("core");
 
+  const { orthoLayers, activeOrthoId, orthoVisible, orthoOpacity, addOrthoDefectMarker } = useField();
+  const activeOrtho = orthoLayers.find((l) => l.id === activeOrthoId) ?? orthoLayers[0] ?? null;
+
   const activeJob = jobs.find((j) => j.id === activeId) ?? jobs[0]!;
   const [layerMode, setLayerMode] = useState<MapLayerMode>("hybrid");
   const [thermalBase, setThermalBase] = useState<"hybrid" | "roadmap">("hybrid");
   const [pinMode, setPinMode] = useState(false);
+  const [defectPinMode, setDefectPinMode] = useState(false);
   const [radarOn, setRadarOn] = useState(false);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherError, setWeatherError] = useState("");
@@ -122,9 +163,51 @@ function MapsInner({
   const [weatherRefreshNonce, setWeatherRefreshNonce] = useState(0);
   const [infoJob, setInfoJob] = useState<Job | null>(null);
   const [infoAnchor, setInfoAnchor] = useState<AdvancedMarkerInstance | null>(null);
+  const [selectedDefect, setSelectedDefect] = useState<AerialDefectMarker | null>(null);
+  const [defectAnchor, setDefectAnchor] = useState<AdvancedMarkerInstance | null>(null);
 
   const effectiveMapTypeId = layerMode === "vector" ? "roadmap" : layerMode === "hybrid" ? "hybrid" : thermalBase;
   const thermalOn = layerMode === "thermal";
+
+  const fitToOrtho = useCallback(
+    (layer: DroneOrthoLayer) => {
+      if (!map) return;
+      map.fitBounds(layer.bounds, 24);
+    },
+    [map],
+  );
+
+  const handleDefectMarkerSelect = useCallback(
+    (defect: AerialDefectMarker, marker: AdvancedMarkerInstance) => {
+      setInfoJob(null);
+      setInfoAnchor(null);
+      setSelectedDefect(defect);
+      setDefectAnchor(marker);
+      map?.panTo({ lat: defect.lat, lng: defect.lon });
+    },
+    [map],
+  );
+
+  const pinOrthoDefectAt = useCallback(
+    (lat: number, lon: number) => {
+      if (!activeOrtho) return;
+      const { bounds } = activeOrtho;
+      const u = Math.max(0.02, Math.min(0.98, (lon - bounds.west) / Math.max(1e-7, bounds.east - bounds.west)));
+      const v = Math.max(0.02, Math.min(0.98, (bounds.north - lat) / Math.max(1e-7, bounds.north - bounds.south)));
+      addOrthoDefectMarker(activeOrtho.id, {
+        label: "Operator aerial defect pin",
+        severity: "moderate",
+        confidence: 1,
+        u: Number(u.toFixed(3)),
+        v: Number(v.toFixed(3)),
+        lat: Number(lat.toFixed(6)),
+        lon: Number(lon.toFixed(6)),
+        note: `Pinned manually over ${activeOrtho.filename} (${activeOrtho.gsdCmPerPx} cm/px).`,
+      });
+      setDefectPinMode(false);
+    },
+    [activeOrtho, addOrthoDefectMarker],
+  );
 
   const handleMarkerSelect = useCallback(
     (job: Job, marker: AdvancedMarkerInstance) => {
@@ -274,6 +357,27 @@ function MapsInner({
     };
   }, [radarOn, map, mapsLib, weatherData, selectedAlertId]);
 
+  // Mount / unmount GeoTIFF Drone Orthomosaic GroundOverlay
+  useEffect(() => {
+    if (!map || !mapsLib || !orthoVisible || !activeOrtho?.dataUrl) return;
+
+    const overlay = new mapsLib.GroundOverlay(activeOrtho.dataUrl, activeOrtho.bounds, {
+      opacity: orthoOpacity,
+      clickable: true,
+    });
+    overlay.setMap(map);
+
+    const clickListener = overlay.addListener("click", (ev: { latLng?: { lat: () => number; lng: () => number } | null }) => {
+      if (!defectPinMode || !ev.latLng) return;
+      pinOrthoDefectAt(ev.latLng.lat(), ev.latLng.lng());
+    });
+
+    return () => {
+      clickListener?.remove?.();
+      overlay.setMap(null);
+    };
+  }, [map, mapsLib, orthoVisible, activeOrtho?.id, activeOrtho?.dataUrl, activeOrtho?.bounds, orthoOpacity, defectPinMode, pinOrthoDefectAt]);
+
   // Adjust map zoom smoothly when radar is toggled on/off so regional cells & alert polygons are visible
   useEffect(() => {
     if (!map) return;
@@ -342,7 +446,10 @@ function MapsInner({
 
           <button
             type="button"
-            onClick={() => setPinMode((v) => !v)}
+            onClick={() => {
+              setPinMode((v) => !v);
+              setDefectPinMode(false);
+            }}
             className={`inline-flex min-h-9 items-center gap-1 border px-2.5 text-xs ${pinMode ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
           >
             <Plus className="size-3.5" aria-hidden />
@@ -381,11 +488,17 @@ function MapsInner({
           disableDefaultUI={false}
           internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
           onClick={(ev) => {
-            if (!pinMode || !ev.detail.latLng) return;
+            if (!ev.detail.latLng) return;
+            if (defectPinMode && activeOrtho) {
+              pinOrthoDefectAt(ev.detail.latLng.lat, ev.detail.latLng.lng);
+              return;
+            }
+            if (!pinMode) return;
             const lat = Number(ev.detail.latLng.lat.toFixed(5));
             const lon = Number(ev.detail.latLng.lng.toFixed(5));
-            const mapX = Math.max(0.1, Math.min(0.9, 0.5 + (lon + 97.094) / 0.04));
-            const mapY = Math.max(0.1, Math.min(0.9, 0.5 - (lat - 32.837) / 0.03));
+            const norm = lonLatToPlatNorm(lat, lon);
+            const mapX = Math.max(0.1, Math.min(0.9, norm.nx));
+            const mapY = Math.max(0.1, Math.min(0.9, norm.ny));
             onCreatePin({ mapX, mapY, lat, lon });
             setPinMode(false);
           }}
@@ -400,6 +513,16 @@ function MapsInner({
             />
           ))}
 
+          {orthoVisible &&
+            activeOrtho?.defects.map((defect) => (
+              <OrthoDefectMarker
+                key={defect.id}
+                defect={defect}
+                selected={selectedDefect?.id === defect.id}
+                onSelect={handleDefectMarkerSelect}
+              />
+            ))}
+
           {fix.mode === "gnss" && fix.lat != null && fix.lon != null && (
             <AdvancedMarker position={{ lat: fix.lat, lng: fix.lon }} title="Operator GNSS Position">
               <Pin background="#1a6666" borderColor="#ffffff" glyphColor="#ffffff" glyphText="G" scale={0.85} />
@@ -413,6 +536,28 @@ function MapsInner({
                 <p className="text-sm font-medium">{infoJob.address}</p>
                 <p className="text-xs text-sage">
                   {infoJob.roofClass} · {infoJob.pitchLabel}
+                </p>
+              </div>
+            </InfoWindow>
+          )}
+
+          {selectedDefect && defectAnchor && (
+            <InfoWindow
+              anchor={defectAnchor}
+              onCloseClick={() => {
+                setSelectedDefect(null);
+                setDefectAnchor(null);
+              }}
+            >
+              <div className="max-w-xs p-1 text-ink">
+                <p className="font-mono text-xs font-semibold text-oxblood">
+                  {selectedDefect.code} · {selectedDefect.severity.toUpperCase()}
+                </p>
+                <p className="text-sm font-medium">{selectedDefect.label}</p>
+                <p className="mt-0.5 text-xs text-sage">{selectedDefect.note}</p>
+                <p className="mt-1 font-mono text-[11px] text-teal">
+                  Conf {(selectedDefect.confidence * 100).toFixed(0)}% · {selectedDefect.lat.toFixed(5)},{" "}
+                  {selectedDefect.lon.toFixed(5)}
                 </p>
               </div>
             </InfoWindow>
@@ -559,15 +704,50 @@ function MapsInner({
         </div>
       )}
 
+      <GeoTiffOrthoBar
+        onFitOrtho={fitToOrtho}
+        defectPinMode={defectPinMode}
+        onToggleDefectPinMode={() => {
+          setPinMode(false);
+          setDefectPinMode((v) => !v);
+        }}
+        selectedDefectId={selectedDefect?.id ?? null}
+        onSelectDefect={(defect) => {
+          setSelectedDefect(defect);
+          setDefectAnchor(null);
+          if (map) {
+            map.panTo({ lat: defect.lat, lng: defect.lon });
+            map.setZoom(20);
+          }
+        }}
+      />
+
+      {selectedDefect && !defectAnchor && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper px-3 py-2 text-xs">
+          <div>
+            <span className="stat font-semibold text-oxblood">
+              {selectedDefect.code} · {selectedDefect.label}
+            </span>
+            <span className="ml-2 text-sage">{selectedDefect.note}</span>
+          </div>
+          <span className="stat text-[11px] text-teal">
+            {(selectedDefect.confidence * 100).toFixed(0)}% · {selectedDefect.lat.toFixed(5)},{" "}
+            {selectedDefect.lon.toFixed(5)}
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-xs text-sage">
         <span>
-          {pinMode
-            ? "Click any rooftop on Google Maps to create a new parcel intake."
-            : radarOn
-              ? "Zoom out slightly (mouse wheel or − button) to inspect regional storm cells and warning polygons."
-              : thermalOn
-                ? "Thermal IR layer shows roof radiant ΔT and moisture traps over parcel coordinates."
-                : "Tap a parcel marker to inspect its roof dossier or switch to Offline Vector Cache anytime."}
+          {defectPinMode
+            ? "Click inside the GeoTIFF orthomosaic to pin an aerial defect marker."
+            : pinMode
+              ? "Click any rooftop on Google Maps to create a new parcel intake."
+              : radarOn
+                ? "Zoom out slightly (mouse wheel or − button) to inspect regional storm cells and warning polygons."
+                : thermalOn
+                  ? "Thermal IR layer shows roof radiant ΔT and moisture traps over parcel coordinates."
+                  : "Tap a parcel or ortho defect marker to inspect, or ingest an aerial GeoTIFF tile."}
         </span>
         <span className="stat">Google Maps Platform</span>
       </div>

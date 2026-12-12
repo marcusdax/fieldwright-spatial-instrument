@@ -1,4 +1,4 @@
-import { initializeApp } from "firebase/app";
+import { getApp, getApps, initializeApp } from "firebase/app";
 import {
   getAuth,
   GoogleAuthProvider,
@@ -11,15 +11,21 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   getDocs,
+  getDocsFromCache,
   getFirestore,
+  initializeFirestore,
   limit,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  type Firestore,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 import type {
@@ -32,11 +38,38 @@ import type {
 } from "@/field/model";
 import type { Packet } from "@/field/store";
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+
+function createFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreClient();
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
+
+function isOfflineOrUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === "unavailable" ||
+    code === "failed-precondition" ||
+    /client is offline|could not reach cloud firestore|network|unavailable/i.test(msg)
+  );
+}
 
 export enum OperationType {
   CREATE = "create",
@@ -333,7 +366,30 @@ export async function loadCloudLedgerSummary(user: User): Promise<{
       };
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, packetsPath);
+    if (isOfflineOrUnavailableError(error)) {
+      try {
+        const cached = await getDocsFromCache(
+          query(collection(db, "users", uid, "packets"), where("ownerId", "==", uid), limit(50)),
+        );
+        packets = cached.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id ?? d.id),
+            code: String(data.code ?? ""),
+            address: String(data.address ?? ""),
+            merkle: String(data.merkle ?? ""),
+            squares: Number(data.squares ?? 0),
+            atlasFiled: Boolean(data.atlasFiled),
+            photoCount: Number(data.photoCount ?? 0),
+            sealedAt: String(data.sealedAt ?? ""),
+          };
+        });
+      } catch {
+        packets = [];
+      }
+    } else {
+      handleFirestoreError(error, OperationType.LIST, packetsPath);
+    }
   }
 
   try {
@@ -345,7 +401,18 @@ export async function loadCloudLedgerSummary(user: User): Promise<{
     const cSnap = await getDocs(cq);
     parcelCount = cSnap.size;
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, parcelsPath);
+    if (isOfflineOrUnavailableError(error)) {
+      try {
+        const cachedParcels = await getDocsFromCache(
+          query(collection(db, "users", uid, "parcels"), where("ownerId", "==", uid), limit(50)),
+        );
+        parcelCount = cachedParcels.size;
+      } catch {
+        parcelCount = 0;
+      }
+    } else {
+      handleFirestoreError(error, OperationType.LIST, parcelsPath);
+    }
   }
 
   return {
@@ -407,24 +474,34 @@ export async function loadUserCompanyProfileFromFirestore(
   const uid = sanitizeId(user.uid, "inspector", 128);
   const path = `users/${uid}/settings/profile`;
   const ref = doc(db, "users", uid, "settings", "profile");
+
+  const mapProfile = (d: Record<string, unknown>): Partial<UserCompanyProfile> => ({
+    inspectorName: String(d.inspectorName ?? ""),
+    inspectorTitle: String(d.inspectorTitle ?? ""),
+    licenseId: String(d.licenseId ?? ""),
+    inspectorPhone: String(d.inspectorPhone ?? ""),
+    replyToEmail: String(d.replyToEmail ?? ""),
+    companyName: String(d.companyName ?? ""),
+    companyAddress: String(d.companyAddress ?? ""),
+    companyPhone: String(d.companyPhone ?? ""),
+    companyEmail: String(d.companyEmail ?? ""),
+    companyWebsite: String(d.companyWebsite ?? ""),
+    reportDisclaimer: String(d.reportDisclaimer ?? ""),
+  });
+
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      inspectorName: String(d.inspectorName ?? ""),
-      inspectorTitle: String(d.inspectorTitle ?? ""),
-      licenseId: String(d.licenseId ?? ""),
-      inspectorPhone: String(d.inspectorPhone ?? ""),
-      replyToEmail: String(d.replyToEmail ?? ""),
-      companyName: String(d.companyName ?? ""),
-      companyAddress: String(d.companyAddress ?? ""),
-      companyPhone: String(d.companyPhone ?? ""),
-      companyEmail: String(d.companyEmail ?? ""),
-      companyWebsite: String(d.companyWebsite ?? ""),
-      reportDisclaimer: String(d.reportDisclaimer ?? ""),
-    };
+    return mapProfile(snap.data());
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      try {
+        const cached = await getDocFromCache(ref);
+        return cached.exists() ? mapProfile(cached.data()) : null;
+      } catch {
+        return null;
+      }
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -479,14 +556,8 @@ export async function loadFormTemplatesFromFirestore(user: User): Promise<FormTe
   if (!user.emailVerified) return [];
   const uid = sanitizeId(user.uid, "inspector", 128);
   const path = `users/${uid}/formTemplates`;
-  try {
-    const q = query(
-      collection(db, "users", uid, "formTemplates"),
-      where("ownerId", "==", uid),
-      limit(50),
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+  const mapTemplates = (docs: Array<{ id: string; data: () => Record<string, unknown> }>): FormTemplate[] =>
+    docs.map((d) => {
       const data = d.data();
       let parsedFields: FormTemplate["fields"] = [];
       try {
@@ -510,7 +581,26 @@ export async function loadFormTemplatesFromFirestore(user: User): Promise<FormTe
         fields: parsedFields,
       };
     });
+
+  try {
+    const q = query(
+      collection(db, "users", uid, "formTemplates"),
+      where("ownerId", "==", uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return mapTemplates(snap.docs);
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      try {
+        const cached = await getDocsFromCache(
+          query(collection(db, "users", uid, "formTemplates"), where("ownerId", "==", uid), limit(50)),
+        );
+        return mapTemplates(cached.docs);
+      } catch {
+        return [];
+      }
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }

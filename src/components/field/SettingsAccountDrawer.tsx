@@ -24,6 +24,7 @@ import {
 } from "@/field/firebase";
 import { jobById } from "@/field/model";
 import { useField } from "@/field/store";
+import { SurfaceSwatchGallery } from "@/components/field/SurfacePicker";
 
 type SettingsTab = "profile" | "integrations" | "email";
 
@@ -267,6 +268,7 @@ export function SettingsAccountDrawer({
 
           {tab === "profile" && (
             <div className="space-y-4">
+              <SurfaceSwatchGallery />
               <section className="border border-line p-3 space-y-3">
                 <p className="eyebrow">Inspector credentials (auto-fills forms &amp; PDF reports)</p>
                 <div className="grid gap-3 sm:grid-cols-2">

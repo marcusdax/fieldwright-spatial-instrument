@@ -13,7 +13,17 @@ import {
   money,
 } from "@/field/model";
 
-export function GateCalibrationRadar({ axes }: { axes: RadarAxis[] }) {
+export function GateCalibrationRadar({
+  axes,
+  walking = false,
+  frames = 0,
+  frameTarget = 7,
+}: {
+  axes: RadarAxis[];
+  walking?: boolean;
+  frames?: number;
+  frameTarget?: number;
+}) {
   const [focusId, setFocusId] = useState<string>(axes[0]?.id ?? "normals");
   const size = 240;
   const cx = size / 2;
@@ -44,22 +54,85 @@ export function GateCalibrationRadar({ axes }: { axes: RadarAxis[] }) {
       .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
       .join(" ") + " Z";
 
+  // 52-degree sweep sector wedge in local origin (0,0), pointing up (-90deg) and trailing counter-clockwise
+  const sweepAngleRad = (-52 * Math.PI) / 180;
+  const sx = Math.sin(-sweepAngleRad) * -maxR;
+  const sy = -Math.cos(-sweepAngleRad) * maxR;
+  const sweepWedgePath = `M 0 0 L 0 ${-maxR} A ${maxR} ${maxR} 0 0 0 ${sx.toFixed(2)} ${sy.toFixed(2)} Z`;
+
   const focused = axes.find((a) => a.id === focusId) ?? axes[0]!;
   const passingCount = axes.filter((a) => a.value >= a.threshold).length;
 
   return (
-    <div className="border border-line p-3">
-      <div className="flex items-baseline justify-between gap-2">
+    <div className="border border-line p-3" data-walking={walking ? "true" : "false"}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="eyebrow">Calibration radar</p>
-        <p className="stat text-xs text-sage">
-          {passingCount}/{axes.length} at gate
-        </p>
+        <div className="flex items-baseline gap-2">
+          {walking && (
+            <span className="stat text-[11px] font-medium text-teal">
+              WALKING · SWEEP ACTIVE ({frames}/{frameTarget})
+            </span>
+          )}
+          <p className="stat text-xs text-sage">
+            {passingCount}/{axes.length} at gate
+          </p>
+        </div>
       </div>
       <div className="mt-2 grid grid-cols-1 items-center gap-3">
-        <svg viewBox={`0 0 ${size} ${size}`} className="mx-auto w-full max-w-[205px]" role="img" aria-label="8-axis survey gate calibration radar chart">
+        <svg
+          viewBox={`0 0 ${size} ${size}`}
+          className="mx-auto w-full max-w-[205px]"
+          role="img"
+          aria-label="8-axis survey gate calibration radar chart"
+        >
+          <defs>
+            <linearGradient id="fw-radar-sweep-grad" x1="100%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stopColor="var(--color-teal)" stopOpacity="0.34" />
+              <stop offset="60%" stopColor="var(--color-teal)" stopOpacity="0.11" />
+              <stop offset="100%" stopColor="var(--color-teal)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+
           {[0.25, 0.5, 0.75, 1].map((lvl) => (
             <path key={lvl} d={ringPath(lvl)} fill="none" stroke="var(--color-line)" strokeWidth="1" />
           ))}
+
+          {walking && (
+            <g transform={`translate(${cx}, ${cy})`}>
+              <circle
+                cx={0}
+                cy={0}
+                r={maxR}
+                fill="none"
+                stroke="var(--color-teal)"
+                strokeWidth="1.4"
+                className="radar-pulse-ring"
+              />
+              <circle
+                cx={0}
+                cy={0}
+                r={maxR}
+                fill="none"
+                stroke="var(--color-teal)"
+                strokeWidth="1.2"
+                className="radar-pulse-ring radar-pulse-ring-delayed"
+              />
+              <g className="radar-sweep-arm">
+                <path d={sweepWedgePath} fill="url(#fw-radar-sweep-grad)" />
+                <line
+                  x1={0}
+                  y1={0}
+                  x2={0}
+                  y2={-maxR}
+                  stroke="var(--color-teal)"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </g>
+              <circle cx={0} cy={0} r={3.5} fill="var(--color-teal)" />
+            </g>
+          )}
+
           {axes.map((axis, i) => {
             const [lx, ly] = pt(i, 1.18);
             const [ex, ey] = pt(i, 1);
@@ -79,23 +152,41 @@ export function GateCalibrationRadar({ axes }: { axes: RadarAxis[] }) {
             );
           })}
           <path d={thresholdPath} fill="none" stroke="var(--color-oxblood)" strokeDasharray="3 3" strokeWidth="1.2" />
-          <path d={valuePath} fill="rgb(26 102 102 / 0.18)" stroke="var(--color-teal)" strokeWidth="1.8" />
+          <path
+            d={valuePath}
+            fill={walking ? "rgb(26 102 102 / 0.24)" : "rgb(26 102 102 / 0.18)"}
+            stroke="var(--color-teal)"
+            strokeWidth={walking ? "2.1" : "1.8"}
+            className="transition-all duration-300"
+          />
           {axes.map((axis, i) => {
             const [vx, vy] = pt(i, axis.value);
             const pass = axis.value >= axis.threshold;
             const active = axis.id === focused.id;
             return (
-              <circle
-                key={axis.id}
-                cx={vx}
-                cy={vy}
-                r={active ? 4.5 : 3}
-                fill={pass ? "var(--color-verified)" : "var(--color-review)"}
-                stroke="var(--color-paper)"
-                strokeWidth="1.2"
-                className="cursor-pointer"
-                onClick={() => setFocusId(axis.id)}
-              />
+              <g key={axis.id} transform={`translate(${vx}, ${vy})`}>
+                {walking && !pass && (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={6.5}
+                    fill="none"
+                    stroke="var(--color-teal)"
+                    strokeWidth="1.2"
+                    className="radar-node-pulse"
+                  />
+                )}
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={active ? 4.5 : 3}
+                  fill={pass ? "var(--color-verified)" : "var(--color-review)"}
+                  stroke="var(--color-paper)"
+                  strokeWidth="1.2"
+                  className="cursor-pointer"
+                  onClick={() => setFocusId(axis.id)}
+                />
+              </g>
             );
           })}
         </svg>

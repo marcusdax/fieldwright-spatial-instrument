@@ -50,6 +50,88 @@
   --color-teal: #0e5252;
 }
 
+/* Curated textile & archival surface finishes */
+:root[data-surface="linen"] {
+  --color-paper: #f3f2ea;
+  --color-paper-warm: #ece6d7;
+  --color-elevated: #e8eae0;
+  --fw-canvas-bg: linear-gradient(rgb(243 242 234 / 0.72), rgb(241 242 234 / 0.78)),
+    url("/assets/aistudio/images_15_5589ab36.jpeg");
+  --fw-rail-bg: linear-gradient(rgb(241 242 234 / 0.58), rgb(236 230 215 / 0.68)),
+    url("/assets/aistudio/images_15_5589ab36.jpeg");
+}
+
+:root[data-surface="burlap"] {
+  --color-paper: #f5f0e6;
+  --color-paper-deep: #dfd5c2;
+  --color-paper-warm: #ebe2d2;
+  --color-elevated: #ede6d8;
+  --fw-canvas-bg: linear-gradient(rgb(245 240 230 / 0.76), rgb(235 226 210 / 0.82)),
+    url("/assets/aistudio/coffeebackground_29773a2d.jpeg");
+  --fw-rail-bg: linear-gradient(rgb(235 226 210 / 0.58), rgb(223 213 194 / 0.68)),
+    url("/assets/aistudio/coffeebackground_29773a2d.jpeg");
+}
+
+:root[data-surface="sage"] {
+  --color-paper: #f2f4ec;
+  --color-paper-deep: #d3dcc9;
+  --color-paper-warm: #e8ede0;
+  --color-elevated: #e5ecdd;
+  --fw-canvas-bg: linear-gradient(rgb(242 244 236 / 0.82), rgb(232 238 225 / 0.86)),
+    url("/assets/aistudio/images_10_3f9db08c.jpeg");
+  --fw-rail-bg: linear-gradient(rgb(36 49 34 / 0.78), rgb(28 39 27 / 0.86)),
+    url("/assets/aistudio/images_10_3f9db08c.jpeg");
+}
+
+:root[data-surface="teal"] {
+  --color-paper: #eff3f1;
+  --color-paper-deep: #cddbd6;
+  --color-paper-warm: #e3ece8;
+  --color-elevated: #e0eae6;
+  --fw-canvas-bg: linear-gradient(rgb(239 243 241 / 0.84), rgb(226 235 231 / 0.88)),
+    url("/assets/aistudio/download_2_8cfe3aee.jpeg");
+  --fw-rail-bg: linear-gradient(rgb(22 50 47 / 0.8), rgb(18 42 40 / 0.88)),
+    url("/assets/aistudio/download_2_8cfe3aee.jpeg");
+}
+
+:root[data-surface="espresso"] {
+  --color-paper: #f4f1ea;
+  --color-paper-deep: #dcd4c6;
+  --color-paper-warm: #ebe4d8;
+  --color-elevated: #ede8de;
+  --fw-canvas-bg: linear-gradient(rgb(244 241 234 / 0.86), rgb(235 228 216 / 0.9)),
+    url("/assets/aistudio/images_11_8c40191f.jpeg");
+  --fw-rail-bg: linear-gradient(rgb(34 23 18 / 0.84), rgb(26 17 13 / 0.9)),
+    url("/assets/aistudio/images_11_8c40191f.jpeg");
+}
+
+:root.sunlight .fw-canvas {
+  background-image: none !important;
+  background-color: var(--color-paper) !important;
+}
+
+.fw-canvas {
+  background-color: var(--color-paper);
+  background-image: var(--fw-canvas-bg, none);
+  background-size: 320px auto;
+  background-repeat: repeat;
+}
+
+.fw-rail {
+  background-color: var(--color-paper);
+  background-image: var(--fw-rail-bg, none);
+  background-size: 280px auto;
+  background-repeat: repeat;
+}
+
+.fw-rail-dark {
+  color: #f3f2ea;
+}
+
+.fw-rail-dark .eyebrow {
+  color: rgb(243 242 234 / 0.72);
+}
+
 @layer base {
   html,
   body {
@@ -189,6 +271,64 @@
 
 .vault-tamper-shake {
   animation: vaultTamperShake 420ms ease-in-out 1;
+}
+
+@keyframes radarSweepSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes radarPulseRing {
+  0% {
+    transform: scale(0.16);
+    opacity: 0.68;
+  }
+  75% {
+    transform: scale(1);
+    opacity: 0.16;
+  }
+  100% {
+    transform: scale(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes radarNodePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.45);
+    opacity: 0.18;
+  }
+}
+
+.radar-sweep-arm {
+  transform-origin: 0px 0px;
+  animation: radarSweepSpin 2.6s linear infinite;
+  will-change: transform;
+}
+
+.radar-pulse-ring {
+  transform-origin: 0px 0px;
+  animation: radarPulseRing 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.radar-pulse-ring-delayed {
+  animation-delay: 1.2s;
+}
+
+.radar-node-pulse {
+  transform-origin: 0px 0px;
+  animation: radarNodePulse 1.5s ease-in-out infinite;
+  will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {

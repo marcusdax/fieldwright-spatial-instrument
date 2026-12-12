@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Crosshair, Flame, Layers, LocateFixed, Map as MapIcon, Plus, Ruler, Satellite, ZoomIn, ZoomOut } from "lucide-react";
+import { GeoTiffOrthoBar } from "@/components/field/GeoTiffOrthoBar";
+import {
+  lonLatToPlatNorm,
+  platNormToLonLat,
+  type AerialDefectMarker,
+  type DroneOrthoLayer,
+} from "@/field/geotiff";
 import { STORM_SWATHS, type Fix, type Job } from "@/field/model";
+import { useField } from "@/field/store";
 import { drawOfflineHybridBase, drawOfflineThermalOverlay, type MapLayerMode } from "@/field/thermalMap";
 
 type MapTool = "pick" | "measure" | "pin";
@@ -24,16 +32,71 @@ export function PlatMap({
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const pins = useRef<{ id: string; x: number; y: number }[]>([]);
+  const defectHits = useRef<{ defect: AerialDefectMarker; x: number; y: number }[]>([]);
+  const orthoImgCache = useRef<Map<string, HTMLImageElement>>(new Map());
   const dragStart = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean } | null>(null);
+
+  const { orthoLayers, activeOrthoId, orthoVisible, orthoOpacity, addOrthoDefectMarker } = useField();
+  const activeOrtho = orthoLayers.find((l) => l.id === activeOrthoId) ?? orthoLayers[0] ?? null;
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [tool, setTool] = useState<MapTool>("pick");
+  const [defectPinMode, setDefectPinMode] = useState(false);
+  const [selectedDefect, setSelectedDefect] = useState<AerialDefectMarker | null>(null);
   const [layerMode, setLayerMode] = useState<MapLayerMode>("vector");
   const [showSwath, setShowSwath] = useState(true);
   const [measurePts, setMeasurePts] = useState<{ mx: number; my: number }[]>([]);
+  const [imgLoadTick, setImgLoadTick] = useState(0);
 
   const activeJob = jobs.find((j) => j.id === activeId) ?? jobs[0]!;
+  const maxZoom = activeOrtho ? 48 : 4;
+
+  // Preload active GeoTIFF raster dataUrl for crisp synchronous canvas drawing
+  useEffect(() => {
+    if (!activeOrtho?.dataUrl) return;
+    const cached = orthoImgCache.current.get(activeOrtho.id);
+    if (cached && cached.src === activeOrtho.dataUrl && cached.complete) return;
+
+    const img = new Image();
+    img.onload = () => {
+      orthoImgCache.current.set(activeOrtho.id, img);
+      setImgLoadTick((t) => t + 1);
+    };
+    img.src = activeOrtho.dataUrl;
+  }, [activeOrtho?.id, activeOrtho?.dataUrl]);
+
+  const fitToOrtho = useCallback((layer: DroneOrthoLayer) => {
+    const canvas = ref.current;
+    const w = canvas?.clientWidth || 720;
+    const h = canvas?.clientHeight || 320;
+    const nw = lonLatToPlatNorm(layer.bounds.north, layer.bounds.west);
+    const se = lonLatToPlatNorm(layer.bounds.south, layer.bounds.east);
+    const spanW = Math.max(0.002, Math.abs(se.nx - nw.nx));
+    const spanH = Math.max(0.002, Math.abs(se.ny - nw.ny));
+    const targetZoom = Math.max(2, Math.min(48, Number(Math.min(0.74 / spanW, 0.74 / spanH).toFixed(2))));
+    const centerNx = (nw.nx + se.nx) / 2;
+    const centerNy = (nw.ny + se.ny) / 2;
+    setZoom(targetZoom);
+    setPan({
+      x: -((centerNx - 0.5) * w * targetZoom),
+      y: -((centerNy - 0.5) * h * targetZoom),
+    });
+  }, []);
+
+  const focusDefect = useCallback((defect: AerialDefectMarker) => {
+    setSelectedDefect(defect);
+    const canvas = ref.current;
+    const w = canvas?.clientWidth || 720;
+    const h = canvas?.clientHeight || 320;
+    const norm = lonLatToPlatNorm(defect.lat, defect.lon);
+    const targetZoom = 42;
+    setZoom(targetZoom);
+    setPan({
+      x: -((norm.nx - 0.5) * w * targetZoom),
+      y: -((norm.ny - 0.5) * h * targetZoom),
+    });
+  }, []);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -103,6 +166,17 @@ export function PlatMap({
         ctx.stroke();
       }
 
+      type ScreenLabel = {
+        text: string;
+        sx: number;
+        sy: number;
+        color: string;
+        font: string;
+        angle?: number;
+        chip?: boolean;
+      };
+      const labels: ScreenLabel[] = [];
+
       // Fieldwatch offline storm swath polygons
       if (showSwath) {
         for (const swath of STORM_SWATHS) {
@@ -125,10 +199,25 @@ export function PlatMap({
           ctx.lineWidth = 1.2 / zoom;
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.fillStyle = isDarkScene ? "#fcf8a2" : swath.severity === "severe" ? OXBLOOD : REVIEW;
-          ctx.font = `500 ${10 / zoom}px 'IBM Plex Mono', ui-monospace, monospace`;
-          ctx.fillText(swath.label, -swath.rx * w * 0.55, -swath.ry * h - 4 / zoom);
           ctx.restore();
+
+          if (zoom < 10) {
+            const cosR = Math.cos(swath.rot);
+            const sinR = Math.sin(swath.rot);
+            const lx = -swath.rx * 0.55;
+            const ly = -swath.ry - 4 / (h * zoom);
+            const labelNx = swath.cx + (lx * w * cosR - ly * h * sinR) / w;
+            const labelNy = swath.cy + (lx * w * sinR + ly * h * cosR) / h;
+            const sp = toScreen(labelNx, labelNy);
+            labels.push({
+              text: swath.label,
+              sx: sp.x,
+              sy: sp.y,
+              color: isDarkScene ? "#fcf8a2" : swath.severity === "severe" ? OXBLOOD : REVIEW,
+              font: "500 10px 'IBM Plex Mono', ui-monospace, monospace",
+              angle: swath.rot,
+            });
+          }
         }
       }
 
@@ -140,19 +229,18 @@ export function PlatMap({
         ctx.fillRect(w * 0.76, 0, 12, h);
       }
 
-      ctx.fillStyle = isDarkScene ? "rgb(241 242 234 / 0.85)" : SAGE;
-      ctx.font = `500 ${10 / zoom}px 'IBM Plex Mono', ui-monospace, monospace`;
-      ctx.fillText("AIRPORT FWY", 12, h * 0.46 - 6);
-      ctx.save();
-      ctx.translate(w * 0.22 - 6, h - 14);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText("EULESS BLVD", 0, 0);
-      ctx.restore();
-      ctx.save();
-      ctx.translate(w * 0.76 - 6, h * 0.42);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText("INDUSTRIAL", 0, 0);
-      ctx.restore();
+      if (zoom < 8) {
+        const roadColor = isDarkScene ? "rgb(241 242 234 / 0.85)" : SAGE;
+        const roadFont = "500 10px 'IBM Plex Mono', ui-monospace, monospace";
+        const fwyPt = toScreen(12 / w, 0.46 - 6 / h);
+        const eulessPt = toScreen(0.22 - 6 / w, (h - 14) / h);
+        const indPt = toScreen(0.76 - 6 / w, 0.42);
+        labels.push(
+          { text: "AIRPORT FWY", sx: fwyPt.x, sy: fwyPt.y, color: roadColor, font: roadFont },
+          { text: "EULESS BLVD", sx: eulessPt.x, sy: eulessPt.y, color: roadColor, font: roadFont, angle: -Math.PI / 2 },
+          { text: "INDUSTRIAL", sx: indPt.x, sy: indPt.y, color: roadColor, font: roadFont, angle: -Math.PI / 2 },
+        );
+      }
 
       // Vector cadastral parcel polygons
       const parcels = [
@@ -167,6 +255,83 @@ export function PlatMap({
       for (const parcel of parcels) {
         ctx.strokeRect(parcel.x * w, parcel.y * h, parcel.pw * w, parcel.ph * h);
       }
+
+      // Offline Drone GeoTIFF Orthomosaic tile layer + aerial defect reticles
+      const nextDefectHits: { defect: AerialDefectMarker; x: number; y: number }[] = [];
+      if (orthoVisible && activeOrtho) {
+        const nw = lonLatToPlatNorm(activeOrtho.bounds.north, activeOrtho.bounds.west);
+        const se = lonLatToPlatNorm(activeOrtho.bounds.south, activeOrtho.bounds.east);
+        const ox = nw.nx * w;
+        const oy = nw.ny * h;
+        const ow = Math.max(1 / zoom, (se.nx - nw.nx) * w);
+        const oh = Math.max(1 / zoom, (se.ny - nw.ny) * h);
+
+        const img = orthoImgCache.current.get(activeOrtho.id);
+        if (img && img.complete && img.naturalWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = orthoOpacity;
+          ctx.imageSmoothingEnabled = zoom < 12;
+          ctx.drawImage(img, ox, oy, ow, oh);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = "rgb(26 102 102 / 0.18)";
+          ctx.fillRect(ox, oy, ow, oh);
+        }
+
+        ctx.strokeStyle = TEAL;
+        ctx.lineWidth = 1.4 / zoom;
+        ctx.strokeRect(ox, oy, ow, oh);
+
+        if (ow * zoom > 64) {
+          const nwScreen = toScreen(nw.nx, nw.ny);
+          labels.push({
+            text: `${activeOrtho.filename} · ${activeOrtho.gsdCmPerPx} cm/px`,
+            sx: Math.max(12, Math.min(w - 220, nwScreen.x)),
+            sy: Math.max(22, nwScreen.y - 6),
+            color: "#f1f2ea",
+            font: "600 10px 'IBM Plex Mono', ui-monospace, monospace",
+            chip: true,
+          });
+        }
+
+        for (const defect of activeOrtho.defects) {
+          const dNorm = lonLatToPlatNorm(defect.lat, defect.lon);
+          const dx = dNorm.nx * w;
+          const dy = dNorm.ny * h;
+          const dsx = (dx - w / 2) * zoom + w / 2 + pan.x;
+          const dsy = (dy - h / 2) * zoom + h / 2 + pan.y;
+          nextDefectHits.push({ defect, x: dsx, y: dsy });
+
+          const isSel = selectedDefect?.id === defect.id;
+          const color =
+            defect.severity === "severe" ? OXBLOOD : defect.severity === "moderate" ? REVIEW : TEAL;
+
+          ctx.save();
+          ctx.strokeStyle = isSel ? "#ffffff" : color;
+          ctx.lineWidth = (isSel ? 2.2 : 1.5) / zoom;
+          ctx.beginPath();
+          ctx.arc(dx, dy, (isSel ? 10 : 7.5) / zoom, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(dx, dy, 3.2 / zoom, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          if (zoom >= 2.2 || isSel) {
+            labels.push({
+              text: defect.code,
+              sx: dsx + 11,
+              sy: dsy + 3.5,
+              color: "#f1f2ea",
+              font: "600 10px 'IBM Plex Mono', ui-monospace, monospace",
+              chip: true,
+            });
+          }
+        }
+      }
+      defectHits.current = nextDefectHits;
 
       // Operator GNSS halo if active
       if (fix.mode === "gnss") {
@@ -203,9 +368,15 @@ export function PlatMap({
         ctx.lineWidth = 1.6 / zoom;
         ctx.strokeStyle = sealed ? VERIFIED : active ? INK : job.isCustom ? TEAL : OXBLOOD;
         ctx.stroke();
-        ctx.fillStyle = isDarkScene ? "#f1f2ea" : INK;
-        ctx.font = `600 ${11 / zoom}px 'IBM Plex Mono', ui-monospace, monospace`;
-        ctx.fillText(job.code, mx + 11 / zoom, my + 4 / zoom);
+
+        labels.push({
+          text: job.code,
+          sx: sx + 11,
+          sy: sy + 4,
+          color: orthoVisible && activeOrtho && zoom >= 8 ? "#f1f2ea" : isDarkScene ? "#f1f2ea" : INK,
+          font: "600 11px 'IBM Plex Mono', ui-monospace, monospace",
+          chip: Boolean(orthoVisible && activeOrtho && zoom >= 8),
+        });
       }
 
       // Distance & bearing caliper line
@@ -230,13 +401,42 @@ export function PlatMap({
 
       ctx.restore();
 
+      // Screen-space 1:1 CSS-pixel labels so text never sub-pixel blurs at 48x ortho zoom
+      for (const lbl of labels) {
+        if (lbl.sx < -40 || lbl.sx > w + 40 || lbl.sy < -20 || lbl.sy > h + 20) continue;
+        ctx.save();
+        ctx.font = lbl.font;
+        if (lbl.angle) {
+          ctx.translate(lbl.sx, lbl.sy);
+          ctx.rotate(lbl.angle);
+          ctx.fillStyle = lbl.color;
+          ctx.fillText(lbl.text, 0, 0);
+        } else if (lbl.chip) {
+          const metrics = ctx.measureText(lbl.text);
+          const padX = 5;
+          const boxW = Math.ceil(metrics.width) + padX * 2;
+          const boxH = 15;
+          ctx.fillStyle = "rgb(23 35 29 / 0.88)";
+          ctx.fillRect(lbl.sx - padX, lbl.sy - 11, boxW, boxH);
+          ctx.strokeStyle = "rgb(241 242 234 / 0.28)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(lbl.sx - padX, lbl.sy - 11, boxW, boxH);
+          ctx.fillStyle = lbl.color;
+          ctx.fillText(lbl.text, lbl.sx, lbl.sy);
+        } else {
+          ctx.fillStyle = lbl.color;
+          ctx.fillText(lbl.text, lbl.sx, lbl.sy);
+        }
+        ctx.restore();
+      }
+
       // Fixed HUD scale bar & coordinate datum
       ctx.strokeStyle = isDarkScene ? "rgb(241 242 234 / 0.4)" : "rgb(23 35 29 / 0.32)";
       ctx.lineWidth = 1;
       ctx.strokeRect(8, 8, w - 16, h - 16);
 
       const scalePx = 56;
-      const scaleFt = Math.round((scalePx / zoom) * 12);
+      const scaleFt = Math.max(1, Math.round((scalePx / zoom) * 12));
       ctx.strokeStyle = isDarkScene ? "#f1f2ea" : INK;
       ctx.beginPath();
       ctx.moveTo(w - scalePx - 18, h - 18);
@@ -269,7 +469,22 @@ export function PlatMap({
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [jobs, activeId, sealedIds, fix, zoom, pan, showSwath, measurePts, layerMode]);
+  }, [
+    jobs,
+    activeId,
+    sealedIds,
+    fix,
+    zoom,
+    pan,
+    showSwath,
+    measurePts,
+    layerMode,
+    activeOrtho,
+    orthoVisible,
+    orthoOpacity,
+    selectedDefect,
+    imgLoadTick,
+  ]);
 
   const toMapNorm = (clientX: number, clientY: number) => {
     const canvas = ref.current;
@@ -337,9 +552,10 @@ export function PlatMap({
             type="button"
             onClick={() => {
               setTool("pick");
+              setDefectPinMode(false);
               setMeasurePts([]);
             }}
-            className={`inline-flex min-h-9 items-center gap-1 border px-2 text-xs whitespace-nowrap ${tool === "pick" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+            className={`inline-flex min-h-9 items-center gap-1 border px-2 text-xs whitespace-nowrap ${tool === "pick" && !defectPinMode ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
           >
             <Crosshair className="size-3.5" aria-hidden />
             <span>Select</span>
@@ -348,6 +564,7 @@ export function PlatMap({
             type="button"
             onClick={() => {
               setTool("measure");
+              setDefectPinMode(false);
               setMeasurePts([]);
             }}
             className={`inline-flex min-h-9 items-center gap-1 border px-2 text-xs whitespace-nowrap ${tool === "measure" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
@@ -357,7 +574,10 @@ export function PlatMap({
           </button>
           <button
             type="button"
-            onClick={() => setTool("pin")}
+            onClick={() => {
+              setTool("pin");
+              setDefectPinMode(false);
+            }}
             className={`inline-flex min-h-9 items-center gap-1 border px-2 text-xs whitespace-nowrap ${tool === "pin" ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
           >
             <Plus className="size-3.5" aria-hidden />
@@ -385,7 +605,7 @@ export function PlatMap({
           <button
             type="button"
             aria-label="Zoom in"
-            onClick={() => setZoom((z) => Math.min(3, Number((z + 0.35).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(maxZoom, Number((z < 4 ? z + 0.5 : z * 1.45).toFixed(2))))}
             className="inline-flex min-h-9 min-w-9 items-center justify-center border border-line-strong bg-paper text-ink"
           >
             <ZoomIn className="size-3.5" aria-hidden />
@@ -394,9 +614,9 @@ export function PlatMap({
             type="button"
             aria-label="Zoom out"
             onClick={() => {
-              const next = Math.max(1, Number((zoom - 0.35).toFixed(2)));
+              const next = Math.max(1, Number((zoom > 4 ? zoom / 1.45 : zoom - 0.5).toFixed(2)));
               setZoom(next);
-              if (next === 1) setPan({ x: 0, y: 0 });
+              if (next <= 1) setPan({ x: 0, y: 0 });
             }}
             className="inline-flex min-h-9 min-w-9 items-center justify-center border border-line-strong bg-paper text-ink"
           >
@@ -407,9 +627,10 @@ export function PlatMap({
 
       <canvas
         ref={ref}
-        className={`h-64 w-full touch-none bg-paper sm:h-80 ${tool === "pick" ? "cursor-grab" : "cursor-crosshair"}`}
+        data-testid="platmap-canvas"
+        className={`h-64 w-full touch-none bg-paper sm:h-80 ${tool === "pick" && !defectPinMode ? "cursor-grab" : "cursor-crosshair"}`}
         role="img"
-        aria-label="Offline WebGIS parcel map with vector, hybrid ortho, and thermal infrared layers."
+        aria-label="Offline WebGIS parcel map with vector, hybrid ortho, GeoTIFF aerial raster, and thermal infrared layers."
         onPointerDown={(event) => {
           dragStart.current = {
             x: event.clientX,
@@ -420,14 +641,17 @@ export function PlatMap({
           };
         }}
         onPointerMove={(event) => {
-          if (!dragStart.current || tool !== "pick") return;
+          if (!dragStart.current || (tool !== "pick" && !defectPinMode)) return;
           const dx = event.clientX - dragStart.current.x;
           const dy = event.clientY - dragStart.current.y;
+          const canvas = ref.current;
+          const maxPanX = Math.max(180, (canvas?.clientWidth || 720) * zoom * 0.55);
+          const maxPanY = Math.max(140, (canvas?.clientHeight || 320) * zoom * 0.55);
           if (Math.hypot(dx, dy) > 6) {
             dragStart.current.moved = true;
             setPan({
-              x: Math.max(-160, Math.min(160, dragStart.current.panX + dx)),
-              y: Math.max(-120, Math.min(120, dragStart.current.panY + dy)),
+              x: Math.max(-maxPanX, Math.min(maxPanX, dragStart.current.panX + dx)),
+              y: Math.max(-maxPanY, Math.min(maxPanY, dragStart.current.panY + dy)),
             });
           }
         }}
@@ -439,15 +663,43 @@ export function PlatMap({
           const norm = toMapNorm(event.clientX, event.clientY);
           if (!norm) return;
 
+          if (defectPinMode && activeOrtho) {
+            const { lat, lon } = platNormToLonLat(norm.mx, norm.my);
+            const { bounds } = activeOrtho;
+            const u = Math.max(0.02, Math.min(0.98, (lon - bounds.west) / Math.max(1e-7, bounds.east - bounds.west)));
+            const v = Math.max(0.02, Math.min(0.98, (bounds.north - lat) / Math.max(1e-7, bounds.north - bounds.south)));
+            addOrthoDefectMarker(activeOrtho.id, {
+              label: "Operator aerial defect pin",
+              severity: "moderate",
+              confidence: 1,
+              u: Number(u.toFixed(3)),
+              v: Number(v.toFixed(3)),
+              lat: Number(lat.toFixed(6)),
+              lon: Number(lon.toFixed(6)),
+              note: `Pinned offline on PlatMap (${activeOrtho.gsdCmPerPx} cm/px).`,
+            });
+            setDefectPinMode(false);
+            return;
+          }
+
           if (tool === "pick") {
+            const defectHit = defectHits.current.find((d) => Math.hypot(d.x - norm.sx, d.y - norm.sy) < 22);
+            if (defectHit) {
+              setSelectedDefect(defectHit.defect);
+              return;
+            }
             const hit = pins.current.find((pin) => Math.hypot(pin.x - norm.sx, pin.y - norm.sy) < 30);
             if (hit) onPick(hit.id);
           } else if (tool === "measure") {
             setMeasurePts((prev) => (prev.length >= 2 ? [{ mx: norm.mx, my: norm.my }] : [...prev, { mx: norm.mx, my: norm.my }]));
           } else if (tool === "pin") {
-            const lat = Number((32.837 - (norm.my - 0.5) * 0.03).toFixed(5));
-            const lon = Number((-97.094 + (norm.mx - 0.5) * 0.04).toFixed(5));
-            onCreatePin({ mapX: norm.mx, mapY: norm.my, lat, lon });
+            const { lat, lon } = platNormToLonLat(norm.mx, norm.my);
+            onCreatePin({
+              mapX: norm.mx,
+              mapY: norm.my,
+              lat: Number(lat.toFixed(5)),
+              lon: Number(lon.toFixed(5)),
+            });
             setTool("pick");
           }
         }}
@@ -476,19 +728,56 @@ export function PlatMap({
         </div>
       )}
 
+      <GeoTiffOrthoBar
+        onFitOrtho={fitToOrtho}
+        defectPinMode={defectPinMode}
+        onToggleDefectPinMode={() => {
+          setTool("pick");
+          setDefectPinMode((v) => !v);
+        }}
+        selectedDefectId={selectedDefect?.id ?? null}
+        onSelectDefect={focusDefect}
+      />
+
+      {selectedDefect && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper px-3 py-2 text-xs">
+          <div>
+            <span className="stat font-semibold text-oxblood">
+              {selectedDefect.code} · {selectedDefect.label}
+            </span>
+            <span className="ml-2 text-sage">{selectedDefect.note}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="stat text-[11px] text-teal">
+              {(selectedDefect.confidence * 100).toFixed(0)}% · {selectedDefect.lat.toFixed(5)},{" "}
+              {selectedDefect.lon.toFixed(5)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedDefect(null)}
+              className="text-[11px] text-sage underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-xs text-sage">
         <span>
-          {tool === "measure"
-            ? measurementSummary
-              ? `Span: ${measurementSummary} · tap to restart`
-              : "Tap two points on the parcel grid to measure span and bearing."
-            : tool === "pin"
-              ? "Tap any parcel on the grid to drop a new offline field intake pin."
-              : layerMode === "hybrid"
-                ? "Offline hybrid aerial ortho + road vector layer cached on device."
-                : layerMode === "thermal"
-                  ? "Thermal IR overlay rendered deterministically over cached parcel coordinates."
-                  : "Tap a pin to inspect or drag to pan. Vector pack cached on device."}
+          {defectPinMode
+            ? "Tap anywhere over the GeoTIFF footprint to pin an offline aerial defect marker."
+            : tool === "measure"
+              ? measurementSummary
+                ? `Span: ${measurementSummary} · tap to restart`
+                : "Tap two points on the parcel grid to measure span and bearing."
+              : tool === "pin"
+                ? "Tap any parcel on the grid to drop a new offline field intake pin."
+                : layerMode === "hybrid"
+                  ? "Offline hybrid aerial ortho + road vector layer cached on device."
+                  : layerMode === "thermal"
+                    ? "Thermal IR overlay rendered deterministically over cached parcel coordinates."
+                    : "Tap a pin or aerial defect reticle to inspect, or drag to pan."}
         </span>
         <span className="stat">{zoom.toFixed(1)}×</span>
       </div>
@@ -499,3 +788,4 @@ export function PlatMap({
 export function parcelLabel(job: Job): string {
   return `${job.address}, ${job.place}`;
 }
+
